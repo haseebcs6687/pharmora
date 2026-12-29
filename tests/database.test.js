@@ -43,7 +43,6 @@ beforeAll(async () => {
   await db.exec(file('policies.sql')); // Must be safe to run twice.
   await db.exec(file('seed.sql'));
   await db.exec(`
-    UPDATE stock SET expiry_date = current_date + 365;
     INSERT INTO auth.users VALUES
       ('${PATIENT}', 'patient@example.com'),
       ('${OTHER_PATIENT}', 'other@example.com'),

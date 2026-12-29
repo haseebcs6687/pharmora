@@ -1,28 +1,45 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  Search, Pill, MapPin, Clock, Star, ShieldCheck, Zap, ArrowRight,
-  Store, BarChart3, Bell, Users, ChevronRight, CheckCircle
+  Search, Pill, MapPin, Star, ShieldCheck, ArrowRight,
+  Store, ChevronRight, CheckCircle, Languages
 } from 'lucide-react';
-import { pharmacies } from '../data/pharmacies';
-import { medicines } from '../data/medicines';
-import { stockData } from '../data/stock';
+import { getMedicines, getPharmacies } from '../lib/queries';
 
 const features = [
-  { icon: Search, title: 'Real-Time Stock Search', desc: 'Search by brand or generic name. See exactly how many units each pharmacy has available right now.' },
-  { icon: MapPin, title: 'Map & Distance Sorting', desc: 'Find pharmacies near you on an interactive map. Sort by distance, price, or customer rating.' },
-  { icon: ShieldCheck, title: 'Verified Pharmacies', desc: 'Every pharmacy on Pharmora is verified, rated, and reviewed by real patients across Pakistan.' },
+  { icon: Search, title: 'Compare Stock and Price', desc: 'Search by brand or generic name. See the quantity, price and expiry date that each pharmacy has listed.' },
+  { icon: Languages, title: 'Spelling and Urdu Help', desc: 'Words like "bukhar" and misspelled brand names are matched to the catalogue. AI is asked only when a normal search finds nothing.' },
+  { icon: ShieldCheck, title: 'Private Reservations', desc: 'Only you and the pharmacy you choose can see your name and phone number. The database enforces this.' },
 ];
+
+// Fixed values, so the background does not jump on every render.
+const DOTS = Array.from({ length: 20 }, (_, i) => ({
+  left: `${(i * 37) % 100}%`,
+  animationDuration: `${6 + ((i * 7) % 10)}s`,
+  animationDelay: `${(i * 3) % 8}s`,
+  width: `${3 + (i % 5)}px`,
+  height: `${3 + (i % 5)}px`,
+  opacity: 0.15 + (i % 5) * 0.04,
+}));
 
 const howItWorks = [
   { step: '01', title: 'Search Your Medicine', desc: 'Type a brand or generic name', icon: Search },
-  { step: '02', title: 'See Live Stock', desc: 'Compare quantity & price across pharmacies', icon: Pill },
-  { step: '03', title: 'Reserve & Go', desc: 'Reserve your dose and collect from pharmacy', icon: CheckCircle },
+  { step: '02', title: 'Compare Pharmacies', desc: 'See quantity and price at each pharmacy', icon: Pill },
+  { step: '03', title: 'Send a Request', desc: 'The pharmacy confirms it, then you collect', icon: CheckCircle },
 ];
 
 export default function LandingPage() {
   const [query, setQuery] = useState('');
+  const [catalogue, setCatalogue] = useState({ pharmacies: [], medicines: [] });
+  const { pharmacies, medicines } = catalogue;
   const navigate = useNavigate();
+
+  useEffect(() => {
+    Promise.all([getPharmacies(), getMedicines()]).then(
+      ([phs, meds]) => setCatalogue({ pharmacies: phs, medicines: meds }),
+      (error) => console.warn('Catalogue not loaded:', error.message),
+    );
+  }, []);
 
   const handleSearch = (e) => {
     e.preventDefault();
@@ -35,20 +52,7 @@ export default function LandingPage() {
       <section className="hero-section">
         {/* Floating dots background */}
         <div className="floating-dots">
-          {[...Array(20)].map((_, i) => (
-            <div
-              key={i}
-              className="dot"
-              style={{
-                left: `${Math.random() * 100}%`,
-                animationDuration: `${6 + Math.random() * 10}s`,
-                animationDelay: `${Math.random() * 8}s`,
-                width: `${3 + Math.random() * 5}px`,
-                height: `${3 + Math.random() * 5}px`,
-                opacity: 0.15 + Math.random() * 0.2,
-              }}
-            />
-          ))}
+          {DOTS.map((style, i) => <div key={i} className="dot" style={style} />)}
         </div>
 
         <div className="container">
@@ -58,8 +62,8 @@ export default function LandingPage() {
               <span style={{ color: 'var(--accent)' }}>Instantly.</span>
             </h1>
             <p className="hero-subtitle">
-              Search any medicine and see real-time stock levels across pharmacies near you.
-              Compare prices, check quantities, and reserve with one tap.
+              Compare medicine stock and prices across pharmacies,
+              then send a reservation request.
             </p>
 
             {/* Search Bar */}
@@ -68,7 +72,8 @@ export default function LandingPage() {
                 <Search size={20} className="search-icon-abs" />
                 <input
                   className="hero-input"
-                  placeholder="Search medicine (e.g. Panadol, Paracetamol, fever...)"
+                  aria-label="Medicine name"
+                  placeholder="e.g. Panadol or bukhar"
                   value={query}
                   onChange={e => setQuery(e.target.value)}
                 />
@@ -79,7 +84,7 @@ export default function LandingPage() {
             </form>
 
             {/* Quick Tags */}
-            <div className="flex flex-wrap gap-2 mt-4">
+            <div className="flex flex-wrap gap-2 mt-4 justify-center">
               {['Panadol', 'Paracetamol', 'Brufen', 'Zyrtec', 'Ventolin'].map(tag => (
                 <button key={tag} className="chip"
                   onClick={() => navigate(`/search?q=${tag}`)}>
@@ -92,14 +97,13 @@ export default function LandingPage() {
       </section>
 
       {/* STATS */}
-      <section className="stats-section">
+      {pharmacies.length > 0 && <section className="stats-section">
         <div className="container">
           <div className="stats-grid">
             {[
-              { value: '8+', label: 'Partner Pharmacies' },
-              { value: '20+', label: 'Medicines Listed' },
-              { value: '3', label: 'Cities Covered' },
-              { value: '24/7', label: 'Emergency Access' },
+              { value: pharmacies.length, label: 'Pharmacies' },
+              { value: medicines.length, label: 'Medicines' },
+              { value: new Set(pharmacies.map((p) => p.city)).size, label: 'Cities' },
             ].map((s, i) => (
               <div key={i} className="stat-item animate-fadeInUp" style={{ animationDelay: `${i * 0.1}s` }}>
                 <div className="stat-number">{s.value}</div>
@@ -108,7 +112,7 @@ export default function LandingPage() {
             ))}
           </div>
         </div>
-      </section>
+      </section>}
 
       {/* HOW IT WORKS */}
       <section className="section">
@@ -135,7 +139,7 @@ export default function LandingPage() {
         <div className="container">
           <div className="section-header">
             <h2 className="text-3xl font-bold">Everything You Need</h2>
-            <p className="text-muted mt-2">Powerful tools for patients and pharmacies alike</p>
+            <p className="text-muted mt-2">For patients and pharmacies</p>
           </div>
           <div className="grid-3 mt-8">
             {features.map(({ icon: Icon, title, desc }, i) => (
@@ -152,12 +156,11 @@ export default function LandingPage() {
       </section>
 
       {/* PHARMACIES PREVIEW */}
-      <section className="section">
+      {pharmacies.length > 0 && <section className="section">
         <div className="container">
           <div className="flex items-center justify-between mb-8">
             <div>
-              <h2 className="text-3xl font-bold">Partner Pharmacies</h2>
-              <p className="text-muted mt-1">Trusted pharmacies on the Pharmora network</p>
+              <h2 className="text-3xl font-bold">Pharmacies</h2>
             </div>
             <button className="btn btn-secondary" onClick={() => navigate('/search')}>
               View All <ChevronRight size={16} />
@@ -172,7 +175,6 @@ export default function LandingPage() {
                   <div className="pp-icon"><Pill size={20} /></div>
                   <div>
                     {ph.isOpen24h && <span className="badge badge-success">24h</span>}
-                    {ph.isEmergency && <span className="badge badge-danger ml-1">Emergency</span>}
                   </div>
                 </div>
                 <h3 className="font-semibold">{ph.name}</h3>
@@ -181,15 +183,15 @@ export default function LandingPage() {
                 </p>
                 <div className="flex items-center justify-between mt-3">
                   <div className="flex items-center gap-1 text-xs" style={{ color: 'var(--amber-500)' }}>
-                    <Star size={11} fill="currentColor" /> {ph.rating} ({ph.reviews})
+                    <Star size={11} fill="currentColor" /> {ph.rating}
                   </div>
-                  <span className="text-xs text-muted">{ph.isOpen24h ? 'Open Now' : ph.openTime + ' – ' + ph.closeTime}</span>
+                  <span className="text-xs text-muted">{ph.isOpen24h ? 'Open 24 hours' : ph.openTime + ' – ' + ph.closeTime}</span>
                 </div>
               </div>
             ))}
           </div>
         </div>
-      </section>
+      </section>}
 
       {/* CTA BANNER */}
       <section className="section">
@@ -197,9 +199,9 @@ export default function LandingPage() {
           <div className="cta-banner">
             <div>
               <h2 className="text-3xl font-bold">Ready to find your medicine?</h2>
-              <p className="text-muted mt-2">Join thousands of patients using Pharmora across Pakistan.</p>
+              <p className="text-muted mt-2">Search by brand name, generic name or common use.</p>
             </div>
-            <div className="flex gap-3">
+            <div className="flex flex-wrap justify-center gap-3">
               <button className="btn btn-primary btn-lg" onClick={() => navigate('/search')}>
                 <Search size={18} /> Search Medicine
               </button>
@@ -221,7 +223,7 @@ export default function LandingPage() {
               </div>
               <span className="font-bold" style={{ color: 'var(--text-primary)' }}>Pharmora</span>
             </div>
-            <p className="text-xs text-muted">© 2026 Pharmora. Pakistan's Real-Time Pharmacy Network.</p>
+            <p className="text-xs text-muted">© 2026 Pharmora</p>
           </div>
         </div>
       </footer>
@@ -260,7 +262,7 @@ export default function LandingPage() {
         .hero-input::placeholder { color: var(--text-muted); }
         .hero-search-btn { flex-shrink: 0; border-radius: var(--radius-lg); }
         .stats-section { padding: 48px 0; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); background: var(--bg-secondary); }
-        .stats-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 32px; text-align: center; }
+        .stats-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; text-align: center; }
         .stat-number { font-size: 2.5rem; font-weight: 800; color: var(--accent); }
         .stat-label-text { font-size: 0.85rem; margin-top: 4px; color: var(--text-secondary); }
         .section-header { text-align: center; }
@@ -277,13 +279,13 @@ export default function LandingPage() {
         .footer-logo-icon { width: 28px; height: 28px; border-radius: 8px; background: var(--accent); display: flex; align-items: center; justify-content: center; }
         @media (max-width: 900px) {
           .hero-title { font-size: 2.5rem; }
-          .stats-grid { grid-template-columns: repeat(2, 1fr); }
-          .cta-banner { flex-direction: column; text-align: center; }
+          .cta-banner { flex-direction: column; text-align: center; padding: 32px 20px; }
         }
         @media (max-width: 768px) {
           .hero-section { padding: 80px 0 48px; }
           .hero-title { font-size: 2rem; }
-          .hero-search-btn { display: none; }
+          .hero-search-btn { padding: 10px 14px; }
+          .hero-input { min-width: 0; }
         }
       `}</style>
     </div>

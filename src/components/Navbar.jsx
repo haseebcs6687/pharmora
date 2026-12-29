@@ -1,19 +1,19 @@
 import React, { useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { Pill, Search, LayoutDashboard, Store, Menu, X, ChevronRight, LogIn, LogOut } from 'lucide-react';
-import { useAuth } from '../context/AuthContext';
+import { useAuth } from '../context/useAuth';
 
 export default function Navbar() {
   const [menuOpen, setMenuOpen] = useState(false);
   const location = useLocation();
   const navigate = useNavigate();
-  const { user, role, logout } = useAuth();
+  const { user, logout } = useAuth();
 
   const isActive = (path) => location.pathname === path || location.pathname.startsWith(path + '/');
 
   const navLinks = [
     { to: '/search', label: 'Find Medicine', icon: Search },
-    { to: '/patient', label: 'My Health', icon: LayoutDashboard },
+    { to: '/patient', label: 'My Requests', icon: LayoutDashboard },
     { to: '/pharmacy-dash', label: 'For Pharmacies', icon: Store },
   ];
 
@@ -66,7 +66,7 @@ export default function Navbar() {
           </div>
 
           {/* Mobile Hamburger */}
-          <button className="btn btn-icon hide-desktop" onClick={() => setMenuOpen(!menuOpen)} style={{ color: 'var(--text-secondary)' }}>
+          <button className="btn btn-icon hide-desktop" aria-label="Menu" aria-expanded={menuOpen} onClick={() => setMenuOpen(!menuOpen)} style={{ color: 'var(--text-secondary)' }}>
             {menuOpen ? <X size={22} /> : <Menu size={22} />}
           </button>
         </div>

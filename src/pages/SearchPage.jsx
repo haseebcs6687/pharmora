@@ -1,15 +1,11 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useSearchParams, useNavigate } from 'react-router-dom';
 import {
-  Search, Filter, MapPin, Star, Clock, Package, SlidersHorizontal,
-  ChevronDown, ChevronUp, ArrowUpDown, X, Pill, AlertCircle, CheckCircle, Map, List
+  Search, MapPin, Star, Clock, SlidersHorizontal, X, Pill, AlertCircle, CheckCircle,
 } from 'lucide-react';
-import { medicines } from '../data/medicines';
-import { pharmacies, areas, cities } from '../data/pharmacies';
-import { stockData } from '../data/stock';
-import { searchStock } from '../lib/queries';
+import { getPharmacies, searchStock } from '../lib/queries';
+import LoadError from '../components/LoadError';
 import { normalizeSearchQuery } from '../lib/aiSearch';
-import { matchesMedicine } from '../lib/mappers';
 
 const SORT_OPTIONS = [
   { value: 'availability', label: 'Best Availability' },
@@ -30,20 +26,18 @@ function StarDisplay({ rating }) {
   );
 }
 
-function PharmacyResultCard({ pharmacy, stockItem, medicine, requiredQty, onView }) {
+function PharmacyResultCard({ pharmacy, stockItem, requiredQty, onView }) {
   const sufficient = stockItem.quantity >= requiredQty;
-  const isLow = stockItem.quantity > 0 && stockItem.quantity < 20 && stockItem.quantity < requiredQty;
 
   return (
     <div className={`result-card card ${sufficient ? '' : 'card-low'}`}>
-      <div className="flex items-start justify-between gap-12">
+      <div className="result-main">
         <div className="flex gap-3 items-start flex-1">
           <div className="pharm-avatar"><Pill size={18} /></div>
           <div className="flex-1">
             <div className="flex items-center gap-2 flex-wrap">
               <h3 className="font-semibold">{pharmacy.name}</h3>
               {pharmacy.isOpen24h && <span className="badge badge-success">24h Open</span>}
-              {pharmacy.isEmergency && <span className="badge badge-danger">Emergency</span>}
             </div>
             <p className="text-xs text-muted mt-1 flex items-center gap-1">
               <MapPin size={11} /> {pharmacy.address}
@@ -97,72 +91,53 @@ function PharmacyResultCard({ pharmacy, stockItem, medicine, requiredQty, onView
   );
 }
 
-function searchSampleStock(text, city) {
-  return stockData.flatMap((stock) => {
-    const medicine = medicines.find((m) => m.id === stock.medicineId);
-    const pharmacy = pharmacies.find((p) => p.id === stock.pharmacyId);
-    if (!medicine || !pharmacy || !matchesMedicine(medicine, text)) return [];
-    if (city && pharmacy.city !== city) return [];
-    return [{ medicine, pharmacy, stock }];
-  });
-}
-
 export default function SearchPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
-  const [query, setQuery] = useState(searchParams.get('q') || '');
-  const [inputValue, setInputValue] = useState(searchParams.get('q') || '');
+  const query = (searchParams.get('q') || '').trim();
   const [requiredQty, setRequiredQty] = useState(1);
   const [selectedArea, setSelectedArea] = useState('');
   const [selectedCity, setSelectedCity] = useState('');
   const [only24h, setOnly24h] = useState(false);
-  const [onlyEmergency, setOnlyEmergency] = useState(false);
   const [sortBy, setSortBy] = useState('availability');
   const [showFilters, setShowFilters] = useState(false);
-  const [viewMode, setViewMode] = useState('list');
-  const [results, setResults] = useState([]);
-  const [loading, setLoading] = useState(false);
+  const [places, setPlaces] = useState([]);
+  const [found, setFound] = useState(null);
 
-  const [aiCorrected, setAiCorrected] = useState('');
+  // Results belong to one search. Until they match the current one, the page is loading.
+  const searchKey = JSON.stringify([query, selectedCity, requiredQty]);
+  const loading = found?.key !== searchKey;
+  const correction = loading ? null : found.correction;
 
   useEffect(() => {
-    const q = searchParams.get('q') || '';
-    setQuery(q);
-    setInputValue(q);
-  }, [searchParams]);
+    getPharmacies().then(setPlaces, () => setPlaces([]));
+  }, []);
 
   useEffect(() => {
     let active = true;
-    const find = async (text) => {
-      try {
-        return await searchStock(text, selectedCity, requiredQty);
-      } catch (error) {
-        console.warn('Database not available, showing sample data:', error.message);
-        return searchSampleStock(text, selectedCity);
-      }
-    };
     const load = async () => {
-      setLoading(true);
-      let found = await find(query);
-      // The AI runs only when the plain search finds nothing.
-      const fixed = query.trim() && found.length === 0 ? await normalizeSearchQuery(query) : null;
-      if (fixed) found = await find(fixed.term);
-      if (!active) return;
-      setAiCorrected(fixed && found.length > 0 ? fixed.term : '');
-      setResults(found);
-      setLoading(false);
+      let items = await searchStock(query, selectedCity, requiredQty);
+      // Spelling and translation help is used only when the plain search finds nothing.
+      let correction = query && items.length === 0 ? await normalizeSearchQuery(query) : null;
+      if (correction) items = await searchStock(correction.term, selectedCity, requiredQty);
+      if (items.length === 0) correction = null;
+      return { items, correction };
     };
-    load();
+    load()
+      .catch((error) => ({ items: [], error: error.message }))
+      .then((result) => {
+        if (active) setFound({ key: searchKey, ...result });
+      });
     return () => {
       active = false;
     };
-  }, [query, selectedCity, requiredQty]);
+  }, [query, selectedCity, requiredQty, searchKey]);
 
   // Sort results
   const sortedResults = useMemo(() => {
-    const wanted = results.filter(({ pharmacy }) =>
+    const wanted = (found?.items || []).filter(({ pharmacy }) =>
       (!selectedArea || pharmacy.area === selectedArea) &&
-      (!only24h || pharmacy.isOpen24h) && (!onlyEmergency || pharmacy.isEmergency));
+      (!only24h || pharmacy.isOpen24h));
     return wanted.sort((a, b) => {
       switch (sortBy) {
         case 'price_asc':  return a.stock.price - b.stock.price;
@@ -170,28 +145,36 @@ export default function SearchPage() {
         case 'rating':     return b.pharmacy.rating - a.pharmacy.rating;
         case 'name':       return a.pharmacy.name.localeCompare(b.pharmacy.name);
         case 'availability':
-        default:
+        default: {
           const aOk = a.stock.quantity >= requiredQty ? 1 : 0;
           const bOk = b.stock.quantity >= requiredQty ? 1 : 0;
           return bOk - aOk || b.stock.quantity - a.stock.quantity;
+        }
       }
     });
-  }, [results, sortBy, requiredQty, selectedArea, only24h, onlyEmergency]);
+  }, [found, sortBy, requiredQty, selectedArea, only24h]);
 
   const sufficientCount = sortedResults.filter(r => r.stock.quantity >= requiredQty).length;
 
   const handleSearch = (e) => {
     e.preventDefault();
-    setSearchParams({ q: inputValue });
+    const text = new FormData(e.currentTarget).get('q').trim();
+    setSearchParams(text ? { q: text } : {});
   };
 
   const clearFilters = () => {
     setSelectedArea(''); setSelectedCity('');
-    setOnly24h(false); setOnlyEmergency(false);
+    setOnly24h(false);
     setRequiredQty(1);
   };
 
-  const hasFilters = selectedArea || selectedCity || only24h || onlyEmergency || requiredQty > 1;
+  const hasFilters = selectedArea || selectedCity || only24h || requiredQty > 1;
+
+  const unique = (values) => [...new Set(values)].sort();
+  const cities = unique(places.map((p) => p.city));
+  const areas = unique(places.filter((p) => !selectedCity || p.city === selectedCity).map((p) => p.area));
+
+  if (!loading && found.error) return <LoadError message={found.error} />;
 
   return (
     <div className="page" style={{ paddingTop: 88 }}>
@@ -202,18 +185,20 @@ export default function SearchPage() {
             <div className="search-input-wrap" style={{ position: 'relative' }}>
               <Search size={18} className="si-icon" />
               <input
+                key={query}
+                name="q"
                 className="input search-main-input"
-                placeholder="Search medicine by name, generic, or symptom..."
-                style={{ paddingRight: '80px' }}
-                value={inputValue}
-                onChange={e => setInputValue(e.target.value)}
+                aria-label="Medicine name"
+                placeholder="Medicine name or common use"
+                maxLength={80}
+                defaultValue={query}
               />
-              <span className="ai-badge-input">✦ AI</span>
-              {inputValue && <button type="button" className="btn btn-icon si-clear" onClick={() => { setInputValue(''); setSearchParams({}); }} style={{ right: '55px' }}><X size={16} /></button>}
+              {query && <button type="button" className="btn btn-icon si-clear" aria-label="Clear search" onClick={() => setSearchParams({})}><X size={16} /></button>}
             </div>
             <input
               type="number" min="1" max="9999"
               className="input qty-input"
+              aria-label="Quantity needed"
               placeholder="Qty needed"
               value={requiredQty}
               onChange={e => setRequiredQty(Number(e.target.value) || 1)}
@@ -224,30 +209,26 @@ export default function SearchPage() {
             </button>
           </form>
 
-          {aiCorrected && (
+          {correction && (
             <div className="ai-corrected-pill mt-3 animate-fadeIn">
-              Searching for: <span className="font-bold text-accent">{aiCorrected}</span> · AI corrected ✦
+              Showing results for <span className="font-bold text-accent">{correction.term}</span>{correction.byAi && ' · corrected by AI'}
             </div>
           )}
 
           {showFilters && (
             <div className="filter-panel animate-fadeIn">
               <div className="flex flex-wrap gap-3 items-center">
-                <select className="select" style={{ width: 'auto', minWidth: 140 }} value={selectedCity} onChange={e => setSelectedCity(e.target.value)}>
+                <select className="select" style={{ width: 'auto', minWidth: 140 }} aria-label="City" value={selectedCity} onChange={e => { setSelectedCity(e.target.value); setSelectedArea(''); }}>
                   <option value="">All Cities</option>
                   {cities.map(c => <option key={c}>{c}</option>)}
                 </select>
-                <select className="select" style={{ width: 'auto', minWidth: 140 }} value={selectedArea} onChange={e => setSelectedArea(e.target.value)}>
+                <select className="select" style={{ width: 'auto', minWidth: 140 }} aria-label="Area" value={selectedArea} onChange={e => setSelectedArea(e.target.value)}>
                   <option value="">All Areas</option>
                   {areas.map(a => <option key={a}>{a}</option>)}
                 </select>
                 <label className="filter-toggle">
                   <input type="checkbox" checked={only24h} onChange={e => setOnly24h(e.target.checked)} />
                   <span>24h Open Only</span>
-                </label>
-                <label className="filter-toggle">
-                  <input type="checkbox" checked={onlyEmergency} onChange={e => setOnlyEmergency(e.target.checked)} />
-                  <span>Emergency Pharmacies</span>
                 </label>
                 {hasFilters && <button className="btn btn-ghost btn-sm" onClick={clearFilters}><X size={14} /> Clear Filters</button>}
               </div>
@@ -275,15 +256,15 @@ export default function SearchPage() {
             )}
           </div>
           <div className="flex items-center gap-3">
-            <div className="flex gap-1" style={{ background: 'var(--bg-secondary)', padding: 4, borderRadius: 'var(--radius-sm)', border: '1px solid var(--border)' }}>
-              <button className={`btn btn-icon btn-sm ${viewMode === 'list' ? 'btn-primary' : ''}`} onClick={() => setViewMode('list')}><List size={16} /></button>
-              <button className={`btn btn-icon btn-sm ${viewMode === 'map' ? 'btn-primary' : ''}`} onClick={() => setViewMode('map')}><Map size={16} /></button>
-            </div>
-            <select className="select" style={{ width: 'auto' }} value={sortBy} onChange={e => setSortBy(e.target.value)}>
+            <select className="select" style={{ width: 'auto' }} aria-label="Sort results" value={sortBy} onChange={e => setSortBy(e.target.value)}>
               {SORT_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
             </select>
           </div>
         </div>
+
+        <p className="text-xs text-muted mt-2">
+          Listed by name and common use. This is not medical advice: ask a doctor or pharmacist before you take a medicine.
+        </p>
 
         {/* Quick Filters */}
         <div className="flex flex-wrap gap-2 mt-4 mb-6">
@@ -299,13 +280,11 @@ export default function SearchPage() {
             <div className="spinner" />
             <p className="text-muted text-sm">Searching pharmacies...</p>
           </div>
-        ) : viewMode === 'map' ? (
-          <MapViewSection results={sortedResults} requiredQty={requiredQty} navigate={navigate} />
         ) : sortedResults.length === 0 ? (
           <div className="empty-state">
             <Search size={48} />
             <h3 className="text-lg font-semibold mt-4">No results found</h3>
-            <p className="text-sm mt-2">Try a different medicine name, generic name, or symptom.</p>
+            <p className="text-sm mt-2">Check the spelling, or try the generic name.</p>
           </div>
         ) : (
           <div className="results-list">
@@ -319,7 +298,6 @@ export default function SearchPage() {
                 <PharmacyResultCard
                   pharmacy={r.pharmacy}
                   stockItem={r.stock}
-                  medicine={r.medicine}
                   requiredQty={requiredQty}
                   onView={(id) => navigate(`/pharmacy/${id}`)}
                 />
@@ -337,7 +315,11 @@ export default function SearchPage() {
         .search-bar-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
         .search-input-wrap { position: relative; flex: 1; min-width: 200px; display: flex; align-items: center; }
         .si-icon { position: absolute; left: 14px; color: var(--accent); pointer-events: none; }
-        .search-main-input { padding-left: 44px !important; padding-right: 36px !important; }
+        .search-main-input { padding-left: 44px !important; padding-right: 44px !important; }
+        .ai-corrected-pill {
+          display: inline-flex; flex-wrap: wrap; gap: 6px; padding: 6px 14px; border-radius: 16px;
+          font-size: 0.8rem; background: #eff6ff; border: 1px solid #bfdbfe; color: #2563eb; font-weight: 500;
+        }
         .si-clear { position: absolute; right: 8px; color: var(--text-muted); }
         .qty-input { width: 120px; flex-shrink: 0; }
         .filter-panel { padding: 16px 0 8px; border-top: 1px solid var(--border); margin-top: 12px; }
@@ -355,62 +337,17 @@ export default function SearchPage() {
         .stock-qty { font-size: 2rem; font-weight: 900; line-height: 1; }
         .stock-price-block { text-align: right; }
         .stock-price { font-size: 1.1rem; font-weight: 700; color: var(--text-primary); }
+        .result-main { display: flex; align-items: flex-start; justify-content: space-between; gap: 24px; }
+        @media (max-width: 900px) {
+          .search-top-bar { position: static; }
+        }
         @media (max-width: 600px) {
-          .result-stock-col { flex-direction: row; flex-wrap: wrap; min-width: auto; align-items: center; width: 100%; }
+          .result-main { flex-direction: column; gap: 16px; }
+          .result-stock-col { flex-direction: row; flex-wrap: wrap; gap: 12px 16px; align-items: center; width: 100%; }
+          .stock-qty-block, .stock-price-block { text-align: left; }
           .stock-qty { font-size: 1.5rem; }
-          .search-bar-row { flex-direction: column; }
-          .qty-input { width: 100%; }
-        }
-      `}</style>
-    </div>
-  );
-}
-
-function MapViewSection({ results, requiredQty, navigate }) {
-  const uniquePharmacies = useMemo(() => {
-    const seen = new Set();
-    return results.filter(r => {
-      if (seen.has(r.pharmacy.id)) return false;
-      seen.add(r.pharmacy.id);
-      return true;
-    });
-  }, [results]);
-
-  return (
-    <div className="map-placeholder">
-      <div className="map-placeholder-inner">
-        <Map size={40} style={{ color: 'var(--accent)', marginBottom: 12 }} />
-        <h3 className="font-semibold text-lg">Interactive Map View</h3>
-        <p className="text-muted text-sm mt-2 mb-6">Showing {uniquePharmacies.length} pharmacies with available stock</p>
-        <div className="map-pin-list">
-          {uniquePharmacies.map(({ pharmacy: ph }) => (
-            <button key={ph.id} className="map-pin-item" onClick={() => navigate(`/pharmacy/${ph.id}`)}>
-              <MapPin size={14} style={{ color: 'var(--accent)' }} />
-              <span className="font-medium text-sm">{ph.name}</span>
-              <span className="text-xs text-muted">{ph.area}, {ph.city}</span>
-              <span className="stars ml-auto"><Star size={11} fill="currentColor" /> {ph.rating}</span>
-            </button>
-          ))}
-        </div>
-      </div>
-      <style>{`
-        .map-placeholder { background: var(--bg-secondary); border: 1px solid var(--border); border-radius: var(--radius-xl); padding: 48px; text-align: center; }
-        .map-placeholder-inner { max-width: 560px; margin: 0 auto; }
-        .map-pin-list { display: flex; flex-direction: column; gap: 8px; text-align: left; }
-        .map-pin-item { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-radius: var(--radius-md); background: var(--bg-card); border: 1px solid var(--border); cursor: pointer; transition: var(--transition); }
-        .map-pin-item:hover { border-color: var(--accent); background: var(--accent-light); }
-        .ml-auto { margin-left: auto; }
-        .ai-badge-input {
-          position: absolute; right: 12px; top: 50%; transform: translateY(-50%);
-          background: #eff6ff; color: #2563eb; font-size: 0.65rem; font-weight: 700;
-          padding: 2px 6px; border-radius: 4px; border: 1px solid #bfdbfe;
-          pointer-events: none; z-index: 10;
-        }
-        .ai-corrected-pill {
-          display: inline-flex; align-items: center; gap: 6px;
-          padding: 6px 14px; border-radius: 9999px; font-size: 0.8rem;
-          background: #eff6ff; border: 1px solid #bfdbfe; color: #2563eb;
-          font-weight: 500;
+          .search-input-wrap { flex-basis: 100%; }
+          .qty-input { width: 88px; }
         }
       `}</style>
     </div>
