@@ -1,9 +1,10 @@
 import React from 'react';
-import { Navigate } from 'react-router-dom';
+import { Navigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 
 export default function ProtectedRoute({ children, requiredRole }) {
   const { user, role, loading } = useAuth();
+  const location = useLocation();
 
   // If auth state is still fetching, show a clean loading indicator
   if (loading) {
@@ -16,7 +17,7 @@ export default function ProtectedRoute({ children, requiredRole }) {
 
   // Redirect to login if user is not authenticated
   if (!user) {
-    return <Navigate to="/login" replace />;
+    return <Navigate to="/login" replace state={{ from: location.pathname }} />;
   }
 
   // Redirect to landing if role does not match required role

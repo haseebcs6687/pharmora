@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Store, Package, BarChart3, ClipboardList, Plus, Trash2, Edit2,
   AlertTriangle, CheckCircle, X, Search, TrendingUp, TrendingDown,
@@ -8,15 +8,12 @@ import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
   LineChart, Line, PieChart, Pie, Cell, Legend
 } from 'recharts';
-import { supabase } from '../lib/supabase';
-import { getPharmacies, getMedicines, getStockByPharmacy, getReservationsByPharmacy, updateReservationStatus } from '../lib/queries';
+import {
+  addStock, deleteStock, getMedicines, getMyPharmacies, getReservationsByPharmacy,
+  getStockByPharmacy, updateReservationStatus, updateStock,
+} from '../lib/queries';
+import { matchesMedicine } from '../lib/mappers';
 import { suggestStockReorder } from '../lib/aiSearch';
-
-// Local fallbacks
-import { pharmacies as localPharmacies } from '../data/pharmacies';
-import { medicines as localMedicines } from '../data/medicines';
-import { stockData as localStockData } from '../data/stock';
-import { reservations as localReservations } from '../data/reservations';
 
 const COLORS = ['#14b8a6', '#6366f1', '#f59e0b', '#ef4444', '#10b981', '#8b5cf6', '#ec4899', '#0ea5e9'];
 
@@ -72,266 +69,133 @@ const CustomTooltip = ({ active, payload, label }) => {
   return null;
 };
 
+const EMPTY_ITEM = { medicineId: '', quantity: '', price: '', expiryDate: '', batchNo: '', lowStockThreshold: 10 };
+
 export default function PharmacyDashboardPage() {
-  const [pharmacies, setPharmacies] = useState(localPharmacies);
-  const [medicines, setMedicines] = useState(localMedicines);
+  const [pharmacies, setPharmacies] = useState(null);
+  const [medicines, setMedicines] = useState([]);
   const [selectedPharmacyId, setSelectedPharmacyId] = useState('');
   const [activeTab, setActiveTab] = useState('overview');
   const [stockSearch, setStockSearch] = useState('');
   const [showAddStock, setShowAddStock] = useState(false);
   const [editItem, setEditItem] = useState(null);
-  
-  const [localStock, setLocalStock] = useState([]);
+
+  const [phStock, setPhStock] = useState([]);
   const [reservations, setReservations] = useState([]);
-  
-  const [newItem, setNewItem] = useState({ medicineId: '', quantity: '', price: '', expiryDate: '', batchNo: '', lowStockThreshold: 10 });
+  const [reloadCount, setReloadCount] = useState(0);
+
+  const [newItem, setNewItem] = useState(EMPTY_ITEM);
   const [saved, setSaved] = useState(false);
-  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
   const [aiSuggestion, setAiSuggestion] = useState('');
   const [aiSuggesting, setAiSuggesting] = useState(false);
 
-  // Sync pharmacies and medicines
   useEffect(() => {
-    async function loadData() {
-      setLoading(true);
-      try {
-        const phs = await getPharmacies();
-        const meds = await getMedicines();
-        if (phs && phs.length > 0) {
-          setPharmacies(phs);
-          setSelectedPharmacyId(phs[0].id);
-        } else if (localPharmacies.length > 0) {
-          setSelectedPharmacyId(localPharmacies[0].id);
-        }
-        if (meds && meds.length > 0) {
-          setMedicines(meds);
-        }
-      } catch (err) {
-        console.error("Error fetching db list:", err);
-      }
-      setLoading(false);
-    }
-    loadData();
+    Promise.all([getMyPharmacies(), getMedicines()])
+      .then(([mine, meds]) => {
+        setMedicines(meds);
+        setPharmacies(mine);
+        setSelectedPharmacyId(mine[0]?.id || '');
+      })
+      .catch((err) => {
+        setPharmacies([]);
+        setError(`Could not load your pharmacy. ${err.message}`);
+      });
   }, []);
 
-  // Sync stock and reservations
   useEffect(() => {
-    if (!selectedPharmacyId) return;
-    async function loadPharmacyData() {
-      try {
-        const stock = await getStockByPharmacy(selectedPharmacyId);
-        const resList = await getReservationsByPharmacy(selectedPharmacyId);
-        
-        if (stock && stock.length > 0) {
-          const mappedStock = stock.map(s => ({
-            id: s.id,
-            pharmacyId: s.pharmacy_id,
-            medicineId: s.medicine_id,
-            quantity: s.quantity,
-            price: Number(s.price),
-            expiryDate: s.expiry_date,
-            batchNo: s.batch_number,
-            lowStockThreshold: s.low_stock_threshold || 10,
-            sold: s.sold || 0
-          }));
-          setLocalStock(mappedStock);
-        } else {
-          setLocalStock(localStockData.filter(s => s.pharmacyId == selectedPharmacyId));
-        }
+    if (!selectedPharmacyId) return undefined;
+    let active = true;
+    Promise.all([getStockByPharmacy(selectedPharmacyId), getReservationsByPharmacy(selectedPharmacyId)])
+      .then(([stock, requests]) => {
+        if (!active) return;
+        setPhStock(stock);
+        setReservations(requests);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setPhStock([]);
+        setReservations([]);
+        setError(`Could not load stock and reservations. ${err.message}`);
+      });
+    return () => {
+      active = false;
+    };
+  }, [selectedPharmacyId, reloadCount]);
 
-        if (resList && resList.length > 0) {
-          const mappedRes = resList.map(r => ({
-            id: r.id,
-            pharmacyId: r.pharmacy_id,
-            patientName: r.user_name,
-            patientPhone: r.user_phone,
-            medicineId: r.medicine_id,
-            medicineName: r.medicine?.name || 'Unknown',
-            quantity: r.quantity,
-            status: r.status || 'pending',
-            createdAt: r.created_at,
-            totalPrice: Number(r.total_price)
-          }));
-          setReservations(mappedRes);
-        } else {
-          setReservations(localReservations.filter(r => r.pharmacyId == selectedPharmacyId));
-        }
-      } catch (err) {
-        console.error("Error loading pharmacy details from db:", err);
-        setLocalStock(localStockData.filter(s => s.pharmacyId == selectedPharmacyId));
-        setReservations(localReservations.filter(r => r.pharmacyId == selectedPharmacyId));
-      }
+  /** Runs a change, then reloads from the database, so the screen shows only what was stored. */
+  const save = async (change) => {
+    setError('');
+    try {
+      await change();
+    } catch (err) {
+      setError(`Not saved. ${err.message}`);
+      return false;
     }
-    loadPharmacyData();
-  }, [selectedPharmacyId]);
+    setReloadCount((count) => count + 1);
+    setSaved(true);
+    setTimeout(() => setSaved(false), 2000);
+    return true;
+  };
 
-  const pharmacy = pharmacies.find(p => p.id == selectedPharmacyId);
-  const phStock = localStock.filter(s => s.pharmacyId == selectedPharmacyId);
   const lowStock = phStock.filter(s => s.quantity <= s.lowStockThreshold && s.quantity > 0);
   const outStock = phStock.filter(s => s.quantity === 0);
 
-  const filteredStock = phStock.filter(s => {
-    const med = medicines.find(m => m.id == s.medicineId);
-    if (!med) return false;
-    return !stockSearch || med.name.toLowerCase().includes(stockSearch.toLowerCase()) || med.genericName.toLowerCase().includes(stockSearch.toLowerCase());
+  const filteredStock = phStock.filter((s) => {
+    const med = medicines.find((m) => m.id === s.medicineId);
+    return med && matchesMedicine(med, stockSearch);
   });
-
-  const handlePharmacyChange = (id) => {
-    setSelectedPharmacyId(id);
-  };
 
   const handleAiSuggestion = async () => {
     setAiSuggesting(true);
     setAiSuggestion('');
+    setError('');
     try {
-      const lowStockList = lowStock.map(s => {
-        const med = medicines.find(m => m.id == s.medicineId);
-        return {
-          medicine: med,
-          quantity: s.quantity
-        };
-      });
-
-      const responseText = await suggestStockReorder(lowStockList);
-      setAiSuggestion(responseText);
+      setAiSuggestion(
+        await suggestStockReorder(
+          lowStock.map((s) => ({
+            name: medicines.find((m) => m.id === s.medicineId)?.name || 'Unknown medicine',
+            quantity: s.quantity,
+            threshold: s.lowStockThreshold,
+            sold: s.sold,
+          })),
+        ),
+      );
     } catch (err) {
-      console.error("AI suggest failed:", err);
-      setAiSuggestion("Failed to load smart inventory recommendations. Check VITE_GEMINI_KEY configuration.");
+      setError(`No suggestion. ${err.message}`);
     } finally {
       setAiSuggesting(false);
     }
   };
 
-  const handleAddStock = async () => {
-    if (!newItem.medicineId || !newItem.quantity || !newItem.price) return;
-    try {
-      const { data, error } = await supabase
-        .from('stock')
-        .insert([{
-          pharmacy_id: selectedPharmacyId,
-          medicine_id: newItem.medicineId,
-          quantity: Number(newItem.quantity),
-          price: Number(newItem.price),
-          expiry_date: newItem.expiryDate || '2026-12-31',
-          batch_number: newItem.batchNo || 'BATCH-2024-001',
-          low_stock_threshold: Number(newItem.lowStockThreshold || 10),
-          sold: 0
-        }])
-        .select('*, medicine:medicines(*)');
-
-      if (error) throw error;
-
-      const stock = await getStockByPharmacy(selectedPharmacyId);
-      setLocalStock(stock.map(s => ({
-        id: s.id,
-        pharmacyId: s.pharmacy_id,
-        medicineId: s.medicine_id,
-        quantity: s.quantity,
-        price: Number(s.price),
-        expiryDate: s.expiry_date,
-        batchNo: s.batch_number,
-        lowStockThreshold: s.low_stock_threshold || 10,
-        sold: s.sold || 0
-      })));
-    } catch (err) {
-      console.warn("Using local fallback add:", err);
-      const added = { 
-        id: Date.now(), 
-        pharmacyId: selectedPharmacyId, 
-        sold: 0, 
-        medicineId: newItem.medicineId, 
-        quantity: Number(newItem.quantity), 
-        price: Number(newItem.price), 
-        expiryDate: newItem.expiryDate || '2026-12-31',
-        batchNo: newItem.batchNo || 'BATCH-2024-001',
-        lowStockThreshold: Number(newItem.lowStockThreshold || 10) 
-      };
-      setLocalStock(prev => [...prev, added]);
-    }
-    setNewItem({ medicineId: '', quantity: '', price: '', expiryDate: '', batchNo: '', lowStockThreshold: 10 });
-    setShowAddStock(false);
-  };
-
-  const handleDeleteStock = async (id) => {
-    try {
-      const { error } = await supabase.from('stock').delete().eq('id', id);
-      if (error) throw error;
-      
-      const stock = await getStockByPharmacy(selectedPharmacyId);
-      setLocalStock(stock.map(s => ({
-        id: s.id,
-        pharmacyId: s.pharmacy_id,
-        medicineId: s.medicine_id,
-        quantity: s.quantity,
-        price: Number(s.price),
-        expiryDate: s.expiry_date,
-        batchNo: s.batch_number,
-        lowStockThreshold: s.low_stock_threshold || 10,
-        sold: s.sold || 0
-      })));
-    } catch (err) {
-      console.warn("Using local fallback delete:", err);
-      setLocalStock(prev => prev.filter(s => s.id !== id));
+  const handleAddStock = async (event) => {
+    event.preventDefault();
+    if (await save(() => addStock(selectedPharmacyId, newItem))) {
+      setNewItem(EMPTY_ITEM);
+      setShowAddStock(false);
     }
   };
 
-  const handleSaveEdit = async () => {
-    if (!editItem) return;
-    try {
-      const { error } = await supabase
-        .from('stock')
-        .update({
-          quantity: Number(editItem.quantity),
-          price: Number(editItem.price),
-          expiry_date: editItem.expiryDate,
-          low_stock_threshold: Number(editItem.lowStockThreshold)
-        })
-        .eq('id', editItem.id);
-
-      if (error) throw error;
-
-      const stock = await getStockByPharmacy(selectedPharmacyId);
-      setLocalStock(stock.map(s => ({
-        id: s.id,
-        pharmacyId: s.pharmacy_id,
-        medicineId: s.medicine_id,
-        quantity: s.quantity,
-        price: Number(s.price),
-        expiryDate: s.expiry_date,
-        batchNo: s.batch_number,
-        lowStockThreshold: s.low_stock_threshold || 10,
-        sold: s.sold || 0
-      })));
-    } catch (err) {
-      console.warn("Using local fallback edit:", err);
-      setLocalStock(prev => prev.map(s => s.id === editItem.id ? { ...s, quantity: Number(editItem.quantity), price: Number(editItem.price), expiryDate: editItem.expiryDate, lowStockThreshold: Number(editItem.lowStockThreshold) } : s));
-    }
-    setEditItem(null);
-    setSaved(true);
-    setTimeout(() => setSaved(false), 2000);
+  const handleSaveEdit = async (event) => {
+    event.preventDefault();
+    if (await save(() => updateStock(editItem))) setEditItem(null);
   };
 
-  const handleReservationAction = async (id, status) => {
-    try {
-      await updateReservationStatus(id, status);
-      const resList = await getReservationsByPharmacy(selectedPharmacyId);
-      setReservations(resList.map(r => ({
-        id: r.id,
-        pharmacyId: r.pharmacy_id,
-        patientName: r.user_name,
-        patientPhone: r.user_phone,
-        medicineId: r.medicine_id,
-        medicineName: r.medicine?.name || 'Unknown',
-        quantity: r.quantity,
-        status: r.status || 'pending',
-        createdAt: r.created_at,
-        totalPrice: Number(r.total_price)
-      })));
-    } catch (err) {
-      console.warn("Using local fallback reservation update:", err);
-      setReservations(prev => prev.map(r => r.id === id ? { ...r, status } : r));
-    }
-  };
+  const handleDeleteStock = (id) => save(() => deleteStock(id));
+  const handleReservationAction = (id, status) => save(() => updateReservationStatus(id, status));
+
+  if (!pharmacies) return (
+    <div className="page flex items-center justify-center" style={{ minHeight: '80vh' }}>
+      <div className="spinner" role="status" aria-label="Loading"></div>
+    </div>
+  );
+
+  if (pharmacies.length === 0) return (
+    <div className="page empty-state">
+      <Store size={48} />
+      <p className="mt-4">{error || 'Your account is not linked to a pharmacy yet. Ask an administrator to link it.'}</p>
+    </div>
+  );
 
   const totalValue = phStock.reduce((a, s) => a + s.price * s.quantity, 0);
 
@@ -349,11 +213,13 @@ export default function PharmacyDashboardPage() {
           </div>
           <div className="flex items-center gap-3 ml-auto">
             {saved && <span className="badge badge-success animate-fadeIn"><CheckCircle size={12} /> Saved!</span>}
-            <select className="select" style={{ width: 'auto', minWidth: 200 }} value={selectedPharmacyId} onChange={e => handlePharmacyChange(Number(e.target.value))}>
+            <select className="select" style={{ width: 'auto', minWidth: 200 }} value={selectedPharmacyId} onChange={e => setSelectedPharmacyId(e.target.value)}>
               {pharmacies.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
             </select>
           </div>
         </div>
+
+        {error && <div className="alert alert-danger mb-6" role="alert"><AlertTriangle size={18} /> {error}</div>}
 
         {/* Tabs */}
         <div className="tabs mb-6">
@@ -476,60 +342,60 @@ export default function PharmacyDashboardPage() {
 
             {/* Add Stock Form */}
             {showAddStock && (
-              <div className="card mb-4 animate-fadeInUp" style={{ borderColor: 'var(--border-active)' }}>
+              <form className="card mb-4 animate-fadeInUp" style={{ borderColor: 'var(--border-active)' }} onSubmit={handleAddStock}>
                 <h3 className="font-semibold mb-4">Add New Stock Entry</h3>
                 <div className="grid-2">
                   <div className="form-group">
                     <label className="label">Medicine</label>
-                    <select className="select" value={newItem.medicineId} onChange={e => setNewItem(n => ({...n, medicineId: e.target.value}))}>
+                    <select className="select" required value={newItem.medicineId} onChange={e => setNewItem(n => ({...n, medicineId: e.target.value}))}>
                       <option value="">Select medicine...</option>
                       {medicines.map(m => <option key={m.id} value={m.id}>{m.name} ({m.genericName})</option>)}
                     </select>
                   </div>
                   <div className="form-group">
                     <label className="label">Quantity</label>
-                    <input type="number" className="input" placeholder="Units" value={newItem.quantity} onChange={e => setNewItem(n => ({...n, quantity: e.target.value}))} />
+                    <input type="number" className="input" placeholder="Units" required min="0" value={newItem.quantity} onChange={e => setNewItem(n => ({...n, quantity: e.target.value}))} />
                   </div>
                   <div className="form-group">
                     <label className="label">Price per Unit (PKR)</label>
-                    <input type="number" className="input" placeholder="e.g. 35" value={newItem.price} onChange={e => setNewItem(n => ({...n, price: e.target.value}))} />
+                    <input type="number" className="input" placeholder="e.g. 35" required min="0" step="0.01" value={newItem.price} onChange={e => setNewItem(n => ({...n, price: e.target.value}))} />
                   </div>
                   <div className="form-group">
                     <label className="label">Expiry Date</label>
-                    <input type="date" className="input" value={newItem.expiryDate} onChange={e => setNewItem(n => ({...n, expiryDate: e.target.value}))} />
+                    <input type="date" className="input" required value={newItem.expiryDate} onChange={e => setNewItem(n => ({...n, expiryDate: e.target.value}))} />
                   </div>
                   <div className="form-group">
                     <label className="label">Batch No.</label>
-                    <input className="input" placeholder="e.g. B201" value={newItem.batchNo} onChange={e => setNewItem(n => ({...n, batchNo: e.target.value}))} />
+                    <input className="input" placeholder="e.g. B201" required value={newItem.batchNo} onChange={e => setNewItem(n => ({...n, batchNo: e.target.value}))} />
                   </div>
                   <div className="form-group">
                     <label className="label">Low Stock Threshold</label>
-                    <input type="number" className="input" value={newItem.lowStockThreshold} onChange={e => setNewItem(n => ({...n, lowStockThreshold: e.target.value}))} />
+                    <input type="number" className="input" required min="0" value={newItem.lowStockThreshold} onChange={e => setNewItem(n => ({...n, lowStockThreshold: e.target.value}))} />
                   </div>
                 </div>
                 <div className="flex gap-3 mt-2">
-                  <button className="btn btn-primary" onClick={handleAddStock}><Save size={16} /> Save</button>
-                  <button className="btn btn-secondary" onClick={() => setShowAddStock(false)}>Cancel</button>
+                  <button type="submit" className="btn btn-primary"><Save size={16} /> Save</button>
+                  <button type="button" className="btn btn-secondary" onClick={() => setShowAddStock(false)}>Cancel</button>
                 </div>
-              </div>
+              </form>
             )}
 
             {/* Edit Modal */}
             {editItem && (
               <div className="modal-overlay" onClick={() => setEditItem(null)}>
-                <div className="modal" onClick={e => e.stopPropagation()}>
+                <form className="modal" onClick={e => e.stopPropagation()} onSubmit={handleSaveEdit}>
                   <div className="modal-header">
                     <h3 className="modal-title">Edit Stock — {medicines.find(m => m.id === editItem.medicineId)?.name}</h3>
-                    <button className="btn btn-icon" onClick={() => setEditItem(null)}><X size={20} /></button>
+                    <button type="button" className="btn btn-icon" aria-label="Close" onClick={() => setEditItem(null)}><X size={20} /></button>
                   </div>
                   <div className="grid-2">
-                    <div className="form-group"><label className="label">Quantity</label><input type="number" className="input" value={editItem.quantity} onChange={e => setEditItem(ei => ({...ei, quantity: e.target.value}))} /></div>
-                    <div className="form-group"><label className="label">Price (PKR)</label><input type="number" className="input" value={editItem.price} onChange={e => setEditItem(ei => ({...ei, price: e.target.value}))} /></div>
-                    <div className="form-group"><label className="label">Expiry Date</label><input type="date" className="input" value={editItem.expiryDate} onChange={e => setEditItem(ei => ({...ei, expiryDate: e.target.value}))} /></div>
-                    <div className="form-group"><label className="label">Low Stock Threshold</label><input type="number" className="input" value={editItem.lowStockThreshold} onChange={e => setEditItem(ei => ({...ei, lowStockThreshold: e.target.value}))} /></div>
+                    <div className="form-group"><label className="label">Quantity</label><input type="number" className="input" required min="0" value={editItem.quantity} onChange={e => setEditItem(ei => ({...ei, quantity: e.target.value}))} /></div>
+                    <div className="form-group"><label className="label">Price (PKR)</label><input type="number" className="input" required min="0" step="0.01" value={editItem.price} onChange={e => setEditItem(ei => ({...ei, price: e.target.value}))} /></div>
+                    <div className="form-group"><label className="label">Expiry Date</label><input type="date" className="input" required value={editItem.expiryDate} onChange={e => setEditItem(ei => ({...ei, expiryDate: e.target.value}))} /></div>
+                    <div className="form-group"><label className="label">Low Stock Threshold</label><input type="number" className="input" required min="0" value={editItem.lowStockThreshold} onChange={e => setEditItem(ei => ({...ei, lowStockThreshold: e.target.value}))} /></div>
                   </div>
-                  <button className="btn btn-primary w-full mt-2" onClick={handleSaveEdit}><Save size={16} /> Save Changes</button>
-                </div>
+                  <button type="submit" className="btn btn-primary w-full mt-2"><Save size={16} /> Save Changes</button>
+                </form>
               </div>
             )}
 
@@ -605,9 +471,8 @@ export default function PharmacyDashboardPage() {
                         <div className="flex items-center gap-3 mt-2 text-sm flex-wrap">
                           <span className="text-brand font-medium flex items-center gap-1"><Pill size={13} /> {r.medicineName}</span>
                           <span className="badge badge-neutral">{r.quantity} units</span>
-                          <span className="text-muted text-xs flex items-center gap-1"><Clock size={11} /> Expires: {r.expiresAt.split('T')[0]} {r.expiresAt.split('T')[1]}</span>
+                          <span className="text-muted text-xs flex items-center gap-1"><Clock size={11} /> Requested: {new Date(r.createdAt).toLocaleString()}</span>
                         </div>
-                        {r.notes && <p className="text-xs text-muted mt-1">{r.notes}</p>}
                       </div>
                       {r.status === 'pending' && (
                         <div className="flex gap-2">

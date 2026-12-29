@@ -1,15 +1,15 @@
 import React, { useState, useEffect } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { Link, useParams, useNavigate } from 'react-router-dom';
 import {
   Pill, MapPin, Star, Clock, Phone, ArrowLeft, Package,
-  CheckCircle, AlertCircle, X, ShieldCheck, Calendar
+  CheckCircle, AlertCircle, X, ShieldCheck
 } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
 import { getPharmacies, getMedicines, getStockByPharmacy, createReservation } from '../lib/queries';
-
-// Local fallbacks
-import { pharmacies as localPharmacies } from '../data/pharmacies';
-import { medicines as localMedicines } from '../data/medicines';
-import { stockData as localStockData } from '../data/stock';
+import { matchesMedicine } from '../lib/mappers';
+import { pharmacies as samplePharmacies } from '../data/pharmacies';
+import { medicines as sampleMedicines } from '../data/medicines';
+import { stockData as sampleStock } from '../data/stock';
 
 function StarDisplay({ rating }) {
   return (
@@ -21,58 +21,55 @@ function StarDisplay({ rating }) {
   );
 }
 
+async function loadPharmacy(id) {
+  try {
+    const [pharmacies, medicines, stock] = await Promise.all([
+      getPharmacies(),
+      getMedicines(),
+      getStockByPharmacy(id),
+    ]);
+    return { pharmacy: pharmacies.find((p) => p.id === id), medicines, stock };
+  } catch (error) {
+    console.warn('Database not available, showing sample data:', error.message);
+    return {
+      pharmacy: samplePharmacies.find((p) => String(p.id) === id),
+      medicines: sampleMedicines,
+      stock: sampleStock.filter((s) => String(s.pharmacyId) === id),
+    };
+  }
+}
+
 export default function PharmacyDetailPage() {
   const { id } = useParams();
   const navigate = useNavigate();
-  
-  const [pharmacies, setPharmacies] = useState(localPharmacies);
-  const [medicines, setMedicines] = useState(localMedicines);
-  const [localStock, setLocalStock] = useState([]);
-  
+  const { user } = useAuth();
+
+  const [details, setDetails] = useState(null);
   const [search, setSearch] = useState('');
   const [reserveItem, setReserveItem] = useState(null);
   const [reserveQty, setReserveQty] = useState(1);
-  const [reserveDone, setReserveDone] = useState(false);
+  const [reserveState, setReserveState] = useState('idle'); // idle, saving or done
+  const [reserveError, setReserveError] = useState('');
   const [userName, setUserName] = useState('');
   const [userPhone, setUserPhone] = useState('');
-  const [loading, setLoading] = useState(false);
 
-  // Sync details from Supabase
   useEffect(() => {
-    async function loadDetails() {
-      setLoading(true);
-      try {
-        const phs = await getPharmacies();
-        const meds = await getMedicines();
-        if (phs && phs.length > 0) setPharmacies(phs);
-        if (meds && meds.length > 0) setMedicines(meds);
-
-        const stock = await getStockByPharmacy(id);
-        if (stock && stock.length > 0) {
-          setLocalStock(stock.map(s => ({
-            id: s.id,
-            pharmacyId: s.pharmacy_id,
-            medicineId: s.medicine_id,
-            quantity: s.quantity,
-            price: Number(s.price),
-            expiryDate: s.expiry_date,
-            batchNo: s.batch_number,
-            lowStockThreshold: s.low_stock_threshold || 10,
-            sold: s.sold || 0
-          })));
-        } else {
-          setLocalStock(localStockData.filter(s => s.pharmacyId == id));
-        }
-      } catch (err) {
-        console.error("Failed loading pharmacy details:", err);
-        setLocalStock(localStockData.filter(s => s.pharmacyId == id));
-      }
-      setLoading(false);
-    }
-    loadDetails();
+    let active = true;
+    loadPharmacy(id).then((loaded) => {
+      if (active) setDetails({ id, ...loaded });
+    });
+    return () => {
+      active = false;
+    };
   }, [id]);
 
-  const pharmacy = pharmacies.find(p => p.id == id);
+  if (details?.id !== id) return (
+    <div className="page flex items-center justify-center" style={{ minHeight: '80vh' }}>
+      <div className="spinner" role="status" aria-label="Loading"></div>
+    </div>
+  );
+
+  const { pharmacy, medicines, stock } = details;
 
   if (!pharmacy) return (
     <div className="page empty-state">
@@ -82,41 +79,34 @@ export default function PharmacyDetailPage() {
     </div>
   );
 
-  const filteredStock = localStock.filter(s => {
-    const med = medicines.find(m => m.id == s.medicineId);
-    if (!med) return false;
-    if (!search) return true;
-    return med.name.toLowerCase().includes(search.toLowerCase()) ||
-      med.genericName.toLowerCase().includes(search.toLowerCase());
+  const filteredStock = stock.filter((s) => {
+    const med = medicines.find((m) => m.id === s.medicineId);
+    return med && matchesMedicine(med, search);
   });
 
-  const handleReserve = async () => {
-    if (!userName || !userPhone) return;
+  const openReservation = (med, item) => {
+    setReserveItem({ med, stock: item });
+    setReserveQty(1);
+    setReserveState('idle');
+    setReserveError('');
+  };
+
+  const handleReserve = async (event) => {
+    event.preventDefault();
+    setReserveState('saving');
+    setReserveError('');
     try {
       await createReservation({
-        user_name: userName,
-        user_phone: userPhone,
-        pharmacy_id: pharmacy.id,
-        medicine_id: reserveItem.stock.medicineId,
+        pharmacyId: pharmacy.id,
+        medicineId: reserveItem.stock.medicineId,
         quantity: reserveQty,
-        total_price: reserveItem.stock.price * reserveQty
+        name: userName,
+        phone: userPhone,
       });
-      setReserveDone(true);
-      setTimeout(() => { 
-        setReserveItem(null); 
-        setReserveDone(false); 
-        setReserveQty(1);
-        setUserName('');
-        setUserPhone('');
-      }, 2500);
-    } catch (err) {
-      console.warn("Using local fallback reservation confirmation:", err);
-      setReserveDone(true);
-      setTimeout(() => { 
-        setReserveItem(null); 
-        setReserveDone(false); 
-        setReserveQty(1); 
-      }, 2500);
+      setReserveState('done');
+    } catch (error) {
+      setReserveError(`Your reservation was not saved. ${error.message}`);
+      setReserveState('idle');
     }
   };
 
@@ -147,7 +137,6 @@ export default function PharmacyDetailPage() {
                 <div className="flex items-center gap-2 text-sm">
                   <StarDisplay rating={pharmacy.rating} />
                   <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>{pharmacy.rating}</span>
-                  <span className="text-muted">({pharmacy.reviews} reviews)</span>
                 </div>
                 <div className="flex items-center gap-1 text-sm text-muted">
                   <Phone size={14} /> {pharmacy.phone}
@@ -231,7 +220,7 @@ export default function PharmacyDetailPage() {
                       </td>
                       <td>
                         <button className="btn btn-primary btn-sm" disabled={isOut}
-                          onClick={() => { setReserveItem({ med, stock: s }); setReserveQty(1); }}>
+                          onClick={() => openReservation(med, s)}>
                           Reserve
                         </button>
                       </td>
@@ -251,17 +240,24 @@ export default function PharmacyDetailPage() {
       {reserveItem && (
         <div className="modal-overlay" onClick={() => setReserveItem(null)}>
           <div className="modal" onClick={e => e.stopPropagation()}>
-            {reserveDone ? (
+            {reserveState === 'done' ? (
               <div className="text-center" style={{ padding: '20px 0' }}>
                 <CheckCircle size={56} style={{ color: 'var(--emerald-500)', margin: '0 auto 16px' }} />
-                <h3 className="text-xl font-bold">Reservation Confirmed!</h3>
-                <p className="text-muted mt-2">Your medicine has been reserved. Please collect within 12 hours.</p>
+                <h3 className="text-xl font-bold">Request sent</h3>
+                <p className="text-muted mt-2">{pharmacy.name} has to confirm it. Call {pharmacy.phone} before you go.</p>
+                <button className="btn btn-primary mt-4" onClick={() => setReserveItem(null)}>Close</button>
+              </div>
+            ) : !user ? (
+              <div className="text-center" style={{ padding: '20px 0' }}>
+                <h3 className="text-xl font-bold">Sign in to reserve</h3>
+                <p className="text-muted mt-2">The pharmacy needs to know who the medicine is for.</p>
+                <Link to="/login" state={{ from: `/pharmacy/${id}` }} className="btn btn-primary mt-4">Sign in</Link>
               </div>
             ) : (
-              <>
+              <form onSubmit={handleReserve}>
                 <div className="modal-header">
                   <h3 className="modal-title">Reserve Medicine</h3>
-                  <button className="btn btn-icon" onClick={() => setReserveItem(null)}><X size={20} /></button>
+                  <button type="button" className="btn btn-icon" aria-label="Close" onClick={() => setReserveItem(null)}><X size={20} /></button>
                 </div>
                 <div className="card mb-4" style={{ background: 'var(--bg-secondary)' }}>
                   <div className="font-semibold" style={{ color: 'var(--text-primary)' }}>{reserveItem.med.name}</div>
@@ -274,25 +270,26 @@ export default function PharmacyDetailPage() {
                 </div>
                 <div className="form-group">
                   <label className="label">Quantity Required</label>
-                  <input type="number" className="input" min="1" max={reserveItem.stock.quantity}
-                    value={reserveQty} onChange={e => setReserveQty(Math.min(Number(e.target.value), reserveItem.stock.quantity))} />
+                  <input type="number" className="input" min="1" max={reserveItem.stock.quantity} required
+                    value={reserveQty || ''} onChange={e => setReserveQty(Number(e.target.value))} />
                 </div>
                 <div className="form-group">
                   <label className="label">Your Name</label>
-                  <input className="input" placeholder="Enter your name" value={userName} onChange={e => setUserName(e.target.value)} required />
+                  <input className="input" placeholder="Enter your name" minLength={2} maxLength={80} value={userName} onChange={e => setUserName(e.target.value)} required />
                 </div>
                 <div className="form-group">
                   <label className="label">Phone Number</label>
-                  <input className="input" placeholder="e.g. 0300-1234567" value={userPhone} onChange={e => setUserPhone(e.target.value)} required />
+                  <input type="tel" className="input" placeholder="e.g. 0300-1234567" value={userPhone} onChange={e => setUserPhone(e.target.value)} required />
                 </div>
                 <div className="flex items-center justify-between mt-2 mb-4 p-4" style={{ background: 'var(--accent-light)', border: '1px solid rgba(37,99,235,0.15)', borderRadius: 'var(--radius-md)' }}>
                   <span className="text-muted text-sm">Total Amount</span>
                   <span className="font-bold text-xl" style={{ color: 'var(--accent)' }}>PKR {(reserveItem.stock.price * reserveQty).toLocaleString()}</span>
                 </div>
-                <button className="btn btn-primary w-full btn-lg" onClick={handleReserve}>
-                  <ShieldCheck size={18} /> Confirm Reservation
+                {reserveError && <div className="alert alert-danger mb-4" role="alert"><AlertCircle size={18} /> {reserveError}</div>}
+                <button type="submit" className="btn btn-primary w-full btn-lg" disabled={reserveState === 'saving'}>
+                  <ShieldCheck size={18} /> {reserveState === 'saving' ? 'Sending...' : 'Send reservation request'}
                 </button>
-              </>
+              </form>
             )}
           </div>
         </div>

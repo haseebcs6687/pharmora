@@ -1,18 +1,16 @@
 import React, { useState } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
-import { Pill, UserPlus, AlertCircle, ShieldAlert, CheckCircle, User, Store } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { Pill, UserPlus, AlertCircle, CheckCircle } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 
 export default function RegisterPage() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
-  const [selectedRole, setSelectedRole] = useState('patient'); // 'patient' or 'pharmacist'
   const [error, setError] = useState('');
-  const [success, setSuccess] = useState(false);
+  const [success, setSuccess] = useState(null);
   const [submitting, setSubmitting] = useState(false);
   const { register } = useAuth();
-  const navigate = useNavigate();
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -35,11 +33,7 @@ export default function RegisterPage() {
     setSubmitting(true);
 
     try {
-      await register(email, password, selectedRole);
-      setSuccess(true);
-      setTimeout(() => {
-        navigate('/login');
-      }, 2500);
+      setSuccess(await register(email, password));
     } catch (err) {
       setError(err.message || 'Registration failed. Please try again.');
     } finally {
@@ -61,11 +55,11 @@ export default function RegisterPage() {
             <div className="success-icon"><CheckCircle size={40} /></div>
             <h3>Registration Successful!</h3>
             <p className="text-muted text-sm mt-2">
-              Your account has been successfully created as a <strong>{selectedRole === 'pharmacist' ? 'Pharmacist' : 'Patient'}</strong>.
+              {success.needsEmailConfirmation
+                ? 'We sent you an email. Open the link in it, then sign in.'
+                : 'Your account is ready.'}
             </p>
-            <p className="text-accent text-sm font-semibold mt-4">
-              Redirecting you to login...
-            </p>
+            <Link to="/login" className="btn btn-primary mt-4">Go to sign in</Link>
           </div>
         ) : (
           <>
@@ -80,34 +74,6 @@ export default function RegisterPage() {
             )}
 
             <form onSubmit={handleSubmit} className="auth-form">
-              {/* Role Selection Cards */}
-              <div className="form-group">
-                <label className="label">Select Account Type</label>
-                <div className="role-cards-grid">
-                  <button
-                    type="button"
-                    className={`role-card ${selectedRole === 'patient' ? 'active' : ''}`}
-                    onClick={() => setSelectedRole('patient')}
-                    disabled={submitting}
-                  >
-                    <div className="role-icon-badge"><User size={18} /></div>
-                    <span className="role-title">Patient</span>
-                    <span className="role-desc">Search meds & manage refills</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    className={`role-card ${selectedRole === 'pharmacist' ? 'active' : ''}`}
-                    onClick={() => setSelectedRole('pharmacist')}
-                    disabled={submitting}
-                  >
-                    <div className="role-icon-badge"><Store size={18} /></div>
-                    <span className="role-title">Pharmacist</span>
-                    <span className="role-desc">Manage stock & reservations</span>
-                  </button>
-                </div>
-              </div>
-
               <div className="form-group">
                 <label className="label" htmlFor="email">Email Address</label>
                 <input
@@ -164,6 +130,9 @@ export default function RegisterPage() {
             <div className="auth-footer">
               Already have an account? <Link to="/login" className="auth-link">Sign in instead</Link>
             </div>
+            <p className="text-muted text-xs text-center mt-3">
+              Work at a pharmacy? Register here first. An administrator then links your account to your pharmacy.
+            </p>
           </>
         )}
       </div>
@@ -251,61 +220,6 @@ export default function RegisterPage() {
           display: flex;
           flex-direction: column;
           gap: 16px;
-        }
-        .role-cards-grid {
-          display: grid;
-          grid-template-columns: repeat(2, 1fr);
-          gap: 12px;
-          margin-top: 6px;
-        }
-        .role-card {
-          border: 1px solid #e5e7eb;
-          background: #ffffff;
-          border-radius: 12px;
-          padding: 14px;
-          display: flex;
-          flex-direction: column;
-          align-items: flex-start;
-          cursor: pointer;
-          transition: all 0.2s ease;
-          text-align: left;
-        }
-        .role-card:hover {
-          border-color: #cbd5e1;
-          transform: translateY(-2px);
-          box-shadow: 0 4px 8px rgba(0, 0, 0, 0.04);
-        }
-        .role-card.active {
-          border-color: var(--accent);
-          background: rgba(37, 99, 235, 0.02);
-          box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.1);
-        }
-        .role-icon-badge {
-          width: 32px;
-          height: 32px;
-          border-radius: 8px;
-          background: #f1f5f9;
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          color: #64748b;
-          margin-bottom: 8px;
-          transition: all 0.2s ease;
-        }
-        .role-card.active .role-icon-badge {
-          background: var(--accent);
-          color: #ffffff;
-        }
-        .role-title {
-          font-size: 0.9rem;
-          font-weight: 700;
-          color: var(--text-primary);
-        }
-        .role-desc {
-          font-size: 0.72rem;
-          color: var(--text-secondary);
-          margin-top: 4px;
-          line-height: 1.2;
         }
         .auth-footer {
           margin-top: 24px;
