@@ -1,7 +1,7 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { useState, useEffect } from 'react';
+import { AuthContext } from './useAuth';
+import { isDemo } from '../lib/config';
 import { supabase } from '../lib/supabase';
-
-const AuthContext = createContext();
 
 async function fetchRole(userId) {
   const { data, error } = await supabase.from('users').select('role').eq('id', userId).single();
@@ -12,7 +12,7 @@ async function fetchRole(userId) {
   return data.role;
 }
 
-export function AuthProvider({ children }) {
+function DatabaseAuthProvider({ children }) {
   // undefined means "not known yet", null means "signed out".
   const [user, setUser] = useState(undefined);
   const [profile, setProfile] = useState(null);
@@ -66,10 +66,17 @@ export function AuthProvider({ children }) {
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 
-export function useAuth() {
-  const context = useContext(AuthContext);
-  if (!context) {
-    throw new Error('useAuth must be used within an AuthProvider');
-  }
-  return context;
+/** Demo mode has two ready-made accounts and no passwords. */
+function DemoAuthProvider({ children }) {
+  const [role, setRole] = useState(null);
+  const value = {
+    user: role && { id: 'demo-user', email: `demo ${role}` },
+    role,
+    loading: false,
+    loginAsDemo: setRole,
+    logout: async () => setRole(null),
+  };
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
+
+export const AuthProvider = isDemo ? DemoAuthProvider : DatabaseAuthProvider;

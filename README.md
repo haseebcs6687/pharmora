@@ -1,76 +1,76 @@
-# Pharmora — Pakistan's Real-Time Pharmacy Network
+# Pharmora
 
-[![Live Demo](https://img.shields.io/badge/demo-live-blue.svg)](https://pharmora.example.com)
+[![CI](https://github.com/haseebcs6687/pharmora/actions/workflows/ci.yml/badge.svg)](https://github.com/haseebcs6687/pharmora/actions/workflows/ci.yml)
 
-Pharmora is a modern, real-time medicine search and inventory management system designed specifically for the Pakistani pharmaceutical ecosystem. It bridges the gap between patients and pharmacies by enabling real-time stock lookups, intelligent AI search queries, online reservations, and dashboard analytics for pharmacists.
+A web app to compare medicine stock and prices across pharmacies and send a reservation request, built for Pakistan. Pharmacy staff manage their stock and answer requests.
 
-## Features
+It is a portfolio project. The pharmacies, prices and stock in it are made up.
 
-### 🔍 Real-Time Medicine Search
-- **AI Query Normalization**: Leverages Google Gemini 1.5 Flash to automatically translate Urdu symptoms (like *"sir dard"* or *"bukhar"*), catch common typos, and map local brand names (like *Brufen*, *Panadol*, *Disprin*) to their official English generic compound names.
-- **AI Corrected Notice**: Informative notice pill displays how the AI corrected the user query to ensure trust and transparency.
-- **City & Quantity Filters**: Focus searches within major Pakistani cities (Karachi, Lahore, Islamabad, Rawalpindi) and filter for specific quantity requirements.
-- **Map View Integration**: View partner pharmacy locations on an interactive leaflet map.
+**Demo:** <https://pharmora-ten.vercel.app>
 
-### 💼 Pharmacist Dashboard
-- **Stock Management**: Real-time inventory creation, deletion, and editing synced directly to a PostgreSQL database.
-- **Smart Reorder Suggestion**: On-click AI audit of inventory; Gemini AI evaluates low-stock levels and generates prioritized replenishment advice in 2-3 concise sentences.
-- **Analytics & Sales Tracking**: Visualize weekly sales value and top-selling medicines using charts (Recharts).
-- **Reservation Processing**: Real-time listing and processing of active customer reservations.
+![Search results for "sir dard"](docs/search.png)
 
-### 🔒 Secure Auth & Role Protection
-- Postgres row level security decides who can read and change data. See [Who can do what](#who-can-do-what).
-- Every new account is a patient. An administrator links pharmacy staff to their pharmacy.
-- The Gemini key stays on the server. The browser calls the functions in `api/`.
+| Pharmacist overview | Analytics |
+|---|---|
+| ![Dashboard](docs/dashboard.png) | ![Analytics](docs/analytics.png) |
 
----
+## What it does
 
-## Tech Stack
+**Patients**
+- Search by brand, generic name or common use. Filter by city, area, quantity and opening hours.
+- Use Roman Urdu words such as "bukhar" (fever) or "sir dard" (headache).
+- Send a reservation request and follow its status.
+- Keep a dose list in the browser. The app does not send reminders.
 
-- **Frontend Core**: React 19, React Router DOM 7, Vite
-- **Styling**: Modern CSS Design System (Inter font, pure white theme, elevated shadows, hover lifting animations)
-- **Database / Backend**: Supabase (PostgreSQL, Realtime, REST API)
-- **Artificial Intelligence**: Google Gemini 1.5 Flash API
-- **Charts / Visuals**: Recharts
-- **Mapping**: Leaflet / React-Leaflet
-- **Icons**: Lucide React
+**Pharmacy staff**
+- Add, edit and delete stock of their own pharmacy.
+- Confirm or reject requests.
+- See units sold by category, stock health and a reorder suggestion.
 
----
+## How it works
 
-## Local Setup
+```mermaid
+flowchart LR
+  B[React app] -->|publishable key + user token| S[(Supabase Postgres<br/>row level security)]
+  B -->|search text| N[api/normalize]
+  B -->|low-stock rows + token| R[api/reorder]
+  R -->|is this person staff?| S
+  N --> G[Gemini]
+  R --> G
+```
 
-### 1. Clone & Install Dependencies
+**Search** runs in three steps, and stops at the first one that finds something:
+1. Plain match on name, generic name, category and listed uses.
+2. A small Roman Urdu word list.
+3. Gemini, to fix spelling or translate. The server accepts only a short plain term from it.
+
+The AI is told to translate a symptom, never to name a medicine for it.
+
+**Demo mode** keeps made-up data in memory and needs no accounts. It is on when `VITE_DEMO_MODE=true` or when no database is set, and a bar on every page says so. With a database set, a failure shows an error, never sample data.
+
+## Run it
+
+Needs Node.js 22 or newer.
+
 ```bash
-# Clone the repository
+git clone https://github.com/haseebcs6687/pharmora.git
 cd pharmora
-
-# Install required node modules
-npm install
+npm ci
+npm run dev
 ```
 
-### 2. Set Up Environment Variables
-```bash
-cp .env.example .env
-```
+This starts demo mode. For a real database, copy `.env.example` to `.env` and fill it in:
+
 | Variable | Used by | Notes |
 |---|---|---|
+| `VITE_DEMO_MODE` | browser | `true` turns demo mode on even when a database is set |
 | `VITE_SUPABASE_URL` | browser, server | Project API URL |
 | `VITE_SUPABASE_ANON_KEY` | browser, server | Publishable key. Public by design; row level security protects the data |
 | `GEMINI_API_KEY` | server functions in `api/` only | Never add a `VITE_` prefix: that would publish the key in the browser bundle |
 
-On Vercel, set the same three variables in the project settings.
+On Vercel, set the same variables in the project settings and redeploy.
 
-### 3. Run Locally
-```bash
-npm run dev    # app and the functions in api/
-npm test       # database rules, server functions and pages
-```
-
----
-
-## Database Setup
-
-Pharmora relies on a Supabase PostgreSQL backend. Execute the following steps to initialize your tables:
+## Database setup
 
 Run these files in the Supabase **SQL Editor**, in this order:
 
@@ -95,3 +95,33 @@ SELECT grant_pharmacy_access('person@example.com', '<pharmacy id>');
 ```
 
 The database sets the price and status of a reservation, so a changed browser request cannot fake them.
+
+## Tests
+
+```bash
+npm run lint
+npm test
+```
+
+79 tests. CI runs them with lint and a build on every pull request, and checks that the server key is not in the bundle.
+
+| File | Tests | Covers |
+|---|---|---|
+| `tests/database.test.js` | 25 | The real SQL files on PGlite (Postgres in WebAssembly): who can read and change what |
+| `tests/api.test.js` | 22 | Server functions: input limits, access, model fallback, bad model answers |
+| `tests/pages.test.jsx` | 16 | Pages, including failed saves and an unreachable database |
+| `tests/demo.test.js` | 16 | Demo data and the Roman Urdu word list |
+
+## Limitations
+
+- Not tested against a live Supabase project. The access rules are tested on PGlite with a copy of the Supabase roles.
+- Tests use a fake Gemini response. The quality of AI spelling correction has not been measured.
+- The AI rate limit is per server instance, not global.
+- Confirming a request does not reduce the stock count. Staff change it by hand.
+- Pages do not update by themselves. Reload to see new requests.
+- Search reads all matching stock rows and filters them in the browser, which suits a small catalogue only.
+- "Common use" is a label in the catalogue, not medical advice.
+
+## Built with
+
+React 19, React Router 7, Vite, Recharts, Supabase, Vercel Functions, Google Gemini, Vitest.

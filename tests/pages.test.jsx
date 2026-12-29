@@ -5,6 +5,7 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import PharmacyDetailPage from '../src/pages/PharmacyDetailPage';
 import PharmacyDashboardPage from '../src/pages/PharmacyDashboardPage';
+import PatientDashboardPage from '../src/pages/PatientDashboardPage';
 import SearchPage from '../src/pages/SearchPage';
 import ProtectedRoute from '../src/components/ProtectedRoute';
 import { normalizeSearchQuery } from '../src/lib/aiSearch';
@@ -14,7 +15,7 @@ import { toMedicine, toPharmacy, toReservation, toStock } from '../src/lib/mappe
 const auth = vi.hoisted(() => ({ current: {} }));
 vi.mock('../src/lib/queries');
 vi.mock('../src/lib/aiSearch');
-vi.mock('../src/context/AuthContext', () => ({ useAuth: () => auth.current }));
+vi.mock('../src/context/useAuth', () => ({ useAuth: () => auth.current }));
 
 // Rows as Supabase returns them, so the tests also cover the mapping.
 const pharmacy = toPharmacy({
@@ -30,7 +31,7 @@ const stock = toStock({
   expiry_date: '2099-01-01', batch_number: 'B1', low_stock_threshold: 10, sold: 5,
 });
 const reservation = toReservation({
-  id: 'r1', pharmacy_id: 'p1', user_name: 'Test Patient', user_phone: '0300-1234567', medicine_id: 'm1',
+  id: 'r1', pharmacy_id: 'p1', pharmacy: { name: 'Test Pharmacy' }, user_name: 'Test Patient', user_phone: '0300-1234567', medicine_id: 'm1',
   medicine: { name: 'Panadol' }, quantity: 2, total_price: '100', status: 'pending', created_at: '2026-12-30T10:00:00Z',
 });
 
@@ -91,6 +92,18 @@ describe('pharmacy page', () => {
     expect(screen.queryByText('Request sent')).toBeNull();
   });
 
+  it('does not offer expired stock', async () => {
+    queries.getStockByPharmacy.mockResolvedValue([{ ...stock, expiryDate: '2020-01-01' }]);
+    open();
+    expect((await screen.findByRole('button', { name: 'Reserve' })).disabled).toBe(true);
+  });
+
+  it('shows an error, not sample data, when the database is down', async () => {
+    queries.getPharmacies.mockRejectedValue(new Error('Failed to fetch'));
+    open();
+    expect((await screen.findByRole('alert')).textContent).toMatch(/cannot reach its database/);
+  });
+
   it('asks a visitor to sign in', async () => {
     auth.current = { user: null, role: null, loading: false };
     open();
@@ -110,12 +123,40 @@ describe('search page', () => {
     expect(normalizeSearchQuery).not.toHaveBeenCalled();
   });
 
+  it('shows an error, not sample data, when the database is down', async () => {
+    queries.searchStock.mockRejectedValue(new Error('Failed to fetch'));
+    open('panadol');
+    expect((await screen.findByRole('alert')).textContent).toMatch(/cannot reach its database/);
+  });
+
   it('searches again with the corrected word', async () => {
     queries.searchStock.mockImplementation(async (text) => (text === 'panadol' ? [match] : []));
     normalizeSearchQuery.mockResolvedValue({ kind: 'medicine', term: 'panadol' });
     open('pandol');
     expect(await screen.findByText('Test Pharmacy')).toBeTruthy();
     expect(normalizeSearchQuery).toHaveBeenCalledWith('pandol');
+  });
+});
+
+describe('patient page', () => {
+  const open = () => show('/patient', '/patient', <PatientDashboardPage />);
+
+  it('lists the requests of the signed-in person', async () => {
+    queries.getMyReservations.mockResolvedValue([reservation]);
+    open();
+    expect(await screen.findByText(/Test Pharmacy/)).toBeTruthy();
+    expect(queries.getMyReservations).toHaveBeenCalledWith('u1');
+  });
+
+  it('keeps the dose list in this browser', async () => {
+    queries.getMyReservations.mockResolvedValue([]);
+    open();
+    fireEvent.click(screen.getByRole('button', { name: /dose list/i }));
+    fireEvent.change(screen.getByLabelText('Medicine'), { target: { value: 'Vitamin C' } });
+    fireEvent.change(screen.getByLabelText('Time'), { target: { value: '08:00' } });
+    fireEvent.submit(screen.getByLabelText('Medicine').closest('form'));
+    expect(screen.getByText('Vitamin C')).toBeTruthy();
+    expect(localStorage.getItem('pharmora-schedule-u1')).toContain('Vitamin C');
   });
 });
 

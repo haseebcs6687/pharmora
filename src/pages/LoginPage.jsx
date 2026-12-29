@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useLocation, useNavigate, Link } from 'react-router-dom';
 import { Pill, LogIn, AlertCircle } from 'lucide-react';
-import { useAuth } from '../context/AuthContext';
+import { useAuth } from '../context/useAuth';
 
 export default function LoginPage() {
   const [email, setEmail] = useState('');
@@ -38,7 +38,7 @@ export default function LoginPage() {
         <div className="auth-logo">
           <div className="logo-icon"><Pill size={24} /></div>
           <h2>Phar<span className="text-accent">mora</span></h2>
-          <p className="auth-subtitle">Pakistan's Real-Time Pharmacy Network</p>
+          <p className="auth-subtitle">Find medicine at pharmacies in Pakistan</p>
         </div>
 
         <h3 className="auth-title">Welcome Back</h3>

@@ -1,6 +1,7 @@
 import { createClient } from '@supabase/supabase-js';
+import { isDemo } from './config';
 
-const supabaseUrl = import.meta.env.VITE_SUPABASE_URL || 'https://placeholder.supabase.co';
-const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY || 'placeholder';
-
-export const supabase = createClient(supabaseUrl, supabaseAnonKey);
+/** Null in demo mode, where nothing may reach for a database. */
+export const supabase = isDemo
+  ? null
+  : createClient(import.meta.env.VITE_SUPABASE_URL, import.meta.env.VITE_SUPABASE_ANON_KEY);

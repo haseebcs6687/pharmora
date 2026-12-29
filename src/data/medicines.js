@@ -20,5 +20,3 @@ export const medicines = [
   { id: 19, name: "Augmentin", genericName: "Co-Amoxiclav", category: "Antibiotic", symptoms: ["infection", "pneumonia", "sinusitis"], form: "Tablet", strength: "625mg" },
   { id: 20, name: "Clarinase", genericName: "Loratadine + Pseudoephedrine", category: "Antihistamine", symptoms: ["allergy", "blocked nose", "hay fever"], form: "Tablet", strength: "5mg/120mg" },
 ];
-
-export const categories = [...new Set(medicines.map(m => m.category))];

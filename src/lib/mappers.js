@@ -48,6 +48,7 @@ export function toReservation(row) {
   return {
     id: row.id,
     pharmacyId: row.pharmacy_id,
+    pharmacyName: row.pharmacy?.name || '',
     patientName: row.user_name,
     patientPhone: row.user_phone,
     medicineId: row.medicine_id,

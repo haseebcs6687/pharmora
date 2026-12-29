@@ -4,12 +4,10 @@ import {
   Pill, MapPin, Star, Clock, Phone, ArrowLeft, Package,
   CheckCircle, AlertCircle, X, ShieldCheck
 } from 'lucide-react';
-import { useAuth } from '../context/AuthContext';
+import { useAuth } from '../context/useAuth';
 import { getPharmacies, getMedicines, getStockByPharmacy, createReservation } from '../lib/queries';
+import LoadError from '../components/LoadError';
 import { matchesMedicine } from '../lib/mappers';
-import { pharmacies as samplePharmacies } from '../data/pharmacies';
-import { medicines as sampleMedicines } from '../data/medicines';
-import { stockData as sampleStock } from '../data/stock';
 
 function StarDisplay({ rating }) {
   return (
@@ -30,12 +28,7 @@ async function loadPharmacy(id) {
     ]);
     return { pharmacy: pharmacies.find((p) => p.id === id), medicines, stock };
   } catch (error) {
-    console.warn('Database not available, showing sample data:', error.message);
-    return {
-      pharmacy: samplePharmacies.find((p) => String(p.id) === id),
-      medicines: sampleMedicines,
-      stock: sampleStock.filter((s) => String(s.pharmacyId) === id),
-    };
+    return { error: error.message };
   }
 }
 
@@ -70,6 +63,8 @@ export default function PharmacyDetailPage() {
   );
 
   const { pharmacy, medicines, stock } = details;
+
+  if (details.error) return <LoadError message={details.error} />;
 
   if (!pharmacy) return (
     <div className="page empty-state">
@@ -128,7 +123,6 @@ export default function PharmacyDetailPage() {
               <div className="flex items-center gap-3 flex-wrap">
                 <h1 className="text-2xl font-bold">{pharmacy.name}</h1>
                 {pharmacy.isOpen24h && <span className="badge badge-success">24h Open</span>}
-                {pharmacy.isEmergency && <span className="badge badge-danger">Emergency</span>}
               </div>
               <p className="text-muted mt-1 flex items-center gap-1">
                 <MapPin size={14} /> {pharmacy.address}
@@ -167,7 +161,7 @@ export default function PharmacyDetailPage() {
         <div className="card">
           <div className="flex items-center justify-between mb-4 flex-wrap gap-3">
             <h2 className="text-lg font-bold flex items-center gap-2"><Package size={18} /> Available Stock</h2>
-            <input className="input" style={{ maxWidth: 240 }} placeholder="Search medicine..." value={search} onChange={e => setSearch(e.target.value)} />
+            <input className="input" style={{ maxWidth: 240 }} placeholder="Search medicine..." aria-label="Search this pharmacy" value={search} onChange={e => setSearch(e.target.value)} />
           </div>
 
           <div className="table-wrapper">
@@ -190,6 +184,7 @@ export default function PharmacyDetailPage() {
                   const days = daysToExpiry(s.expiryDate);
                   const isLow = s.quantity > 0 && s.quantity <= s.lowStockThreshold;
                   const isOut = s.quantity === 0;
+                  const isExpired = days <= 0;
                   const nearExpiry = days < 90;
                   return (
                     <tr key={s.id}>
@@ -214,12 +209,13 @@ export default function PharmacyDetailPage() {
                         </span>
                       </td>
                       <td>
-                        {isOut ? <span className="badge badge-danger"><X size={11} /> Out</span> :
+                        {isExpired ? <span className="badge badge-danger"><X size={11} /> Expired</span> :
+                         isOut ? <span className="badge badge-danger"><X size={11} /> Out</span> :
                          isLow ? <span className="badge badge-warning"><AlertCircle size={11} /> Low</span> :
                                   <span className="badge badge-success"><CheckCircle size={11} /> Good</span>}
                       </td>
                       <td>
-                        <button className="btn btn-primary btn-sm" disabled={isOut}
+                        <button className="btn btn-primary btn-sm" disabled={isOut || isExpired}
                           onClick={() => openReservation(med, s)}>
                           Reserve
                         </button>
@@ -269,17 +265,17 @@ export default function PharmacyDetailPage() {
                   </div>
                 </div>
                 <div className="form-group">
-                  <label className="label">Quantity Required</label>
-                  <input type="number" className="input" min="1" max={reserveItem.stock.quantity} required
+                  <label className="label" htmlFor="res-qty">Quantity Required</label>
+                  <input id="res-qty" type="number" className="input" min="1" max={reserveItem.stock.quantity} required
                     value={reserveQty || ''} onChange={e => setReserveQty(Number(e.target.value))} />
                 </div>
                 <div className="form-group">
-                  <label className="label">Your Name</label>
-                  <input className="input" placeholder="Enter your name" minLength={2} maxLength={80} value={userName} onChange={e => setUserName(e.target.value)} required />
+                  <label className="label" htmlFor="res-name">Your Name</label>
+                  <input id="res-name" className="input" placeholder="Enter your name" minLength={2} maxLength={80} value={userName} onChange={e => setUserName(e.target.value)} required />
                 </div>
                 <div className="form-group">
-                  <label className="label">Phone Number</label>
-                  <input type="tel" className="input" placeholder="e.g. 0300-1234567" value={userPhone} onChange={e => setUserPhone(e.target.value)} required />
+                  <label className="label" htmlFor="res-phone">Phone Number</label>
+                  <input id="res-phone" type="tel" className="input" placeholder="e.g. 0300-1234567" value={userPhone} onChange={e => setUserPhone(e.target.value)} required />
                 </div>
                 <div className="flex items-center justify-between mt-2 mb-4 p-4" style={{ background: 'var(--accent-light)', border: '1px solid rgba(37,99,235,0.15)', borderRadius: 'var(--radius-md)' }}>
                   <span className="text-muted text-sm">Total Amount</span>
