@@ -3,151 +3,67 @@ import { supabase } from '../lib/supabase';
 
 const AuthContext = createContext();
 
+async function fetchRole(userId) {
+  const { data, error } = await supabase.from('users').select('role').eq('id', userId).single();
+  if (error) {
+    console.error('Could not load the account role:', error.message);
+    return null;
+  }
+  return data.role;
+}
+
 export function AuthProvider({ children }) {
-  const [user, setUser] = useState(null);
-  const [role, setRole] = useState(null);
-  const [loading, setLoading] = useState(true);
-
-  // Fetch the role for a specific user ID from the public users table
-  const fetchUserRole = async (userId) => {
-    try {
-      const { data, error } = await supabase
-        .from('users')
-        .select('role')
-        .eq('id', userId)
-        .single();
-
-      if (error) {
-        console.error('Error fetching user role profile:', error);
-        return null;
-      }
-      return data?.role || null;
-    } catch (err) {
-      console.error('Failed to fetch role:', err);
-      return null;
-    }
-  };
+  // undefined means "not known yet", null means "signed out".
+  const [user, setUser] = useState(undefined);
+  const [profile, setProfile] = useState(null);
+  const userId = user?.id;
 
   useEffect(() => {
-    let mounted = true;
-
-    // Get initial session
-    const initSession = async () => {
-      try {
-        const { data: { session } } = await supabase.auth.getSession();
-        if (mounted) {
-          if (session?.user) {
-            setUser(session.user);
-            const userRole = await fetchUserRole(session.user.id);
-            setRole(userRole);
-          } else {
-            setUser(null);
-            setRole(null);
-          }
-        }
-      } catch (err) {
-        console.error('Error initializing auth session:', err);
-      } finally {
-        if (mounted) {
-          setLoading(false);
-        }
-      }
-    };
-
-    initSession();
-
-    // Listen for auth changes
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(async (event, session) => {
-      if (!mounted) return;
-      
-      const currentUser = session?.user ?? null;
-      setUser(currentUser);
-      
-      if (currentUser) {
-        const userRole = await fetchUserRole(currentUser.id);
-        setRole(userRole);
-      } else {
-        setRole(null);
-      }
-      setLoading(false);
+    // Do not call supabase inside this callback: the client holds a lock while it runs.
+    const { data } = supabase.auth.onAuthStateChange((_event, session) => {
+      setUser(session?.user ?? null);
     });
-
-    return () => {
-      mounted = false;
-      subscription.unsubscribe();
-    };
+    return () => data.subscription.unsubscribe();
   }, []);
 
-  // Login action
-  const login = async (email, password) => {
-    setLoading(true);
-    try {
+  useEffect(() => {
+    if (!userId) return undefined;
+    let active = true;
+    fetchRole(userId).then((role) => {
+      if (active) setProfile({ userId, role });
+    });
+    return () => {
+      active = false;
+    };
+  }, [userId]);
+
+  const profileReady = profile?.userId === userId;
+  const value = {
+    user: user ?? null,
+    role: user && profileReady ? profile.role : null,
+    loading: user === undefined || (Boolean(user) && !profileReady),
+
+    /** Signs in and returns the role, so that the caller knows where to go next. */
+    async login(email, password) {
       const { data, error } = await supabase.auth.signInWithPassword({ email, password });
       if (error) throw error;
-      
-      if (data?.user) {
-        setUser(data.user);
-        const userRole = await fetchUserRole(data.user.id);
-        setRole(userRole);
-      }
-      return data;
-    } finally {
-      setLoading(false);
-    }
-  };
+      return fetchRole(data.user.id);
+    },
 
-  // Register action
-  const register = async (email, password, role) => {
-    setLoading(true);
-    try {
-      // 1. Sign up user in Supabase auth
+    /** Every new account is a patient. The database creates the profile row. */
+    async register(email, password) {
       const { data, error } = await supabase.auth.signUp({ email, password });
       if (error) throw error;
+      return { needsEmailConfirmation: !data.session };
+    },
 
-      if (data?.user) {
-        // 2. Insert row into public users table mapping role
-        const { error: roleError } = await supabase
-          .from('users')
-          .insert([{ id: data.user.id, email, role }]);
-        
-        if (roleError) {
-          console.error('Error inserting role metadata:', roleError);
-        }
-      }
-      return data;
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  // Logout action
-  const logout = async () => {
-    setLoading(true);
-    try {
+    async logout() {
       const { error } = await supabase.auth.signOut();
       if (error) throw error;
-      
-      setUser(null);
-      setRole(null);
-    } finally {
-      setLoading(false);
-    }
+    },
   };
 
-  const value = {
-    user,
-    role,
-    loading,
-    login,
-    register,
-    logout
-  };
-
-  return (
-    <AuthContext.Provider value={value}>
-      {!loading && children}
-    </AuthContext.Provider>
-  );
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 
 export function useAuth() {

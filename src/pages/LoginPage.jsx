@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
+import { useLocation, useNavigate, Link } from 'react-router-dom';
 import { Pill, LogIn, AlertCircle } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 
@@ -10,6 +10,7 @@ export default function LoginPage() {
   const [submitting, setSubmitting] = useState(false);
   const { login } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -22,29 +23,8 @@ export default function LoginPage() {
     setSubmitting(true);
 
     try {
-      const data = await login(email, password);
-      // Fetch user role to determine redirection
-      const userRole = data?.user ? (await login(email, password)).role : null;
-      // We will let the context finish updating and use the returned profile's role or query it directly
-      // Wait, let's let AuthContext flow update, or check directly:
-      // Actually, standard behaviour is to await login(), then grab role from the current context state, 
-      // or check where role is returned by the hook's updated session.
-      // Let's redirect in a settimeout/tick, or check the role directly from the public users table!
-      // This is extremely safe:
-      const { data: profile } = await login(email, password).then(async (d) => {
-        // Wait, standard login resolves after user is set. Let's just fetch it:
-        const { data: userProfile } = await import('../lib/supabase').then(m => 
-          m.supabase.from('users').select('role').eq('id', d.user.id).single()
-        );
-        return { data: userProfile };
-      });
-      
-      const role = profile?.role || 'patient';
-      if (role === 'pharmacist') {
-        navigate('/pharmacy-dash');
-      } else {
-        navigate('/');
-      }
+      const role = await login(email, password);
+      navigate(location.state?.from || (role === 'pharmacist' ? '/pharmacy-dash' : '/'));
     } catch (err) {
       setError(err.message || 'Invalid email or password.');
     } finally {

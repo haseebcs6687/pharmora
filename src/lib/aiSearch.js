@@ -1,97 +1,40 @@
-/**
- * Normalizes user medicine queries using Gemini AI.
- * Handles Urdu words (e.g. "sir dard", "bukhar"), brand names, typos, and symptoms.
- * Translates them into a standardized English generic medicine name.
- */
-export async function normalizeSearchQuery(userQuery) {
-  if (!userQuery || !userQuery.trim()) return userQuery;
+import { supabase } from './supabase';
 
-  const geminiKey = import.meta.env.VITE_GEMINI_KEY;
-  if (!geminiKey) {
-    console.warn('VITE_GEMINI_KEY is missing. AI search normalization bypassed.');
-    return userQuery;
-  }
-
-  const prompt = `You are a medical assistant for a Pakistani pharmacy app called Pharmora. The user typed a medicine search query which may contain Urdu words, brand names like Panadol or Brufen, typos, or symptom descriptions like sir dard meaning headache or bukhar meaning fever. Return ONLY the correct English generic medicine name in lowercase, nothing else, no explanation. User query: "${userQuery}"`;
-
-  try {
-    const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${geminiKey}`,
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }] }]
-        })
-      }
-    );
-
-    if (!response.ok) {
-      throw new Error(`Gemini API error: ${response.status} ${response.statusText}`);
-    }
-
-    const data = await response.json();
-    const candidateText = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-
-    if (candidateText) {
-      const normalized = candidateText.trim().toLowerCase();
-      // Ensure we only returned a generic name and did not get an empty result
-      if (normalized && normalized.length > 0) {
-        return normalized;
-      }
-    }
-
-    return userQuery;
-  } catch (error) {
-    console.error('Failed to normalize search query via Gemini AI:', error);
-    return userQuery;
-  }
+async function postJson(path, body, headers = {}) {
+  const response = await fetch(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...headers },
+    body: JSON.stringify(body),
+  });
+  const data = await response.json().catch(() => null);
+  if (!response.ok || !data) throw new Error(data?.error || 'The AI service is not available.');
+  return data;
 }
 
 /**
- * Requests Gemini AI to suggest stock reorders based on inventory constraints.
+ * Fixes spelling and translates Urdu search words through /api/normalize.
+ * Returns null when there is nothing better than the original text.
  */
-export async function suggestStockReorder(lowStockItems) {
-  if (!lowStockItems || lowStockItems.length === 0) {
-    return "No low stock items found to recommend.";
-  }
-
-  const geminiKey = import.meta.env.VITE_GEMINI_KEY;
-  if (!geminiKey) {
-    return "AI suggestion unavailable (VITE_GEMINI_KEY is missing).";
-  }
-
-  // Format list: name and quantity
-  const listDescription = lowStockItems
-    .map(item => `- ${item.medicine?.name || 'Unknown Medicine'} (Generic: ${item.medicine?.generic_name || 'N/A'}): ${item.quantity} left`)
-    .join('\n');
-
-  const prompt = `Based on these low-stock medicines at a Pakistani pharmacy:\n${listDescription}\n\nsuggest which to reorder first and why, in 2-3 sentences.`;
-
+export async function normalizeSearchQuery(query) {
   try {
-    const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${geminiKey}`,
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }] }]
-        })
-      }
-    );
-
-    if (!response.ok) {
-      throw new Error(`Gemini API error: ${response.status}`);
-    }
-
-    const data = await response.json();
-    return data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || "Could not generate suggestions.";
+    const { kind, term } = await postJson('/api/normalize', { query: query.trim() });
+    if (kind === 'unknown' || !term || term === query.trim().toLowerCase()) return null;
+    return { kind, term };
   } catch (error) {
-    console.error('Failed to generate stock suggestions via Gemini AI:', error);
-    return "Error contacting AI reordering advisor. Please try again.";
+    console.warn('Search clean-up skipped:', error.message);
+    return null;
   }
+}
+
+/** Asks which low-stock items to reorder first. Only pharmacy staff may call this. */
+export async function suggestStockReorder(items) {
+  if (items.length === 0) return 'No item is low on stock.';
+  const { data } = await supabase.auth.getSession();
+  const token = data.session?.access_token;
+  const { suggestion } = await postJson(
+    '/api/reorder',
+    { items },
+    token ? { Authorization: `Bearer ${token}` } : {},
+  );
+  return suggestion;
 }

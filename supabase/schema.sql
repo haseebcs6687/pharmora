@@ -1,7 +1,6 @@
--- Schema for Pharmora Database
-
--- Enable necessary extensions
-CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
+-- Tables for the Pharmora database.
+-- Run order in the Supabase SQL editor: schema.sql, policies.sql, seed.sql.
+-- Never put data in these tables before policies.sql has run.
 
 -- Table for pharmacies
 CREATE TABLE pharmacies (

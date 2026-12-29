@@ -19,8 +19,9 @@ Pharmora is a modern, real-time medicine search and inventory management system 
 - **Reservation Processing**: Real-time listing and processing of active customer reservations.
 
 ### 🔒 Secure Auth & Role Protection
-- Role-based account registration and login profiles (**Patient** vs **Pharmacist**).
-- Dynamic protected routing blocks unauthorized users from dashboard controls.
+- Postgres row level security decides who can read and change data. See [Who can do what](#who-can-do-what).
+- Every new account is a patient. An administrator links pharmacy staff to their pharmacy.
+- The Gemini key stays on the server. The browser calls the functions in `api/`.
 
 ---
 
@@ -48,18 +49,21 @@ npm install
 ```
 
 ### 2. Set Up Environment Variables
-Create a `.env` file in the root directory based on the `.env.example` file:
 ```bash
 cp .env.example .env
 ```
-Fill in the credentials:
-- `VITE_SUPABASE_URL`: Your Supabase Project API URL.
-- `VITE_SUPABASE_ANON_KEY`: Your Supabase anonymous API key.
-- `VITE_GEMINI_KEY`: Your Google Generative Language (Gemini) API developer key.
+| Variable | Used by | Notes |
+|---|---|---|
+| `VITE_SUPABASE_URL` | browser, server | Project API URL |
+| `VITE_SUPABASE_ANON_KEY` | browser, server | Publishable key. Public by design; row level security protects the data |
+| `GEMINI_API_KEY` | server functions in `api/` only | Never add a `VITE_` prefix: that would publish the key in the browser bundle |
+
+On Vercel, set the same three variables in the project settings.
 
 ### 3. Run Locally
 ```bash
-npm run dev
+npm run dev    # app and the functions in api/
+npm test       # database rules, server functions and pages
 ```
 
 ---
@@ -68,6 +72,26 @@ npm run dev
 
 Pharmora relies on a Supabase PostgreSQL backend. Execute the following steps to initialize your tables:
 
-1. **Schema Setup**: Copy the contents of `supabase/schema.sql` and run it in the **SQL Editor** of your Supabase dashboard to create the tables (`pharmacies`, `medicines`, `users`, `stock`, `reservations`).
-2. **Database Seeding**: Copy the contents of `supabase/seed.sql` and execute it in your SQL Editor to seed the database with 5 Pakistani pharmacies, 15 essential medicines, and realistic stock items.
-3. **Authentication Settings**: Ensure email signup is enabled in your Supabase Auth provider settings.
+Run these files in the Supabase **SQL Editor**, in this order:
+
+1. `supabase/schema.sql` creates the tables.
+2. `supabase/policies.sql` adds row level security. Do not store any data before this step.
+3. `supabase/seed.sql` adds 5 made-up pharmacies, 15 medicines and stock rows.
+
+Email sign-up must be enabled in the Supabase Auth settings.
+
+### Who can do what
+
+| | Read catalogue | Reserve | Read reservations | Change stock |
+|---|---|---|---|---|
+| Visitor | yes | no | no | no |
+| Patient | yes | yes | own only | no |
+| Pharmacy staff | yes | yes | own and their pharmacy's | their pharmacy only |
+
+Every new account is a patient. To link a registered person to a pharmacy, run this in the SQL Editor:
+
+```sql
+SELECT grant_pharmacy_access('person@example.com', '<pharmacy id>');
+```
+
+The database sets the price and status of a reservation, so a changed browser request cannot fake them.

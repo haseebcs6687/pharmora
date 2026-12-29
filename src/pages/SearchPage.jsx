@@ -9,6 +9,7 @@ import { pharmacies, areas, cities } from '../data/pharmacies';
 import { stockData } from '../data/stock';
 import { searchStock } from '../lib/queries';
 import { normalizeSearchQuery } from '../lib/aiSearch';
+import { matchesMedicine } from '../lib/mappers';
 
 const SORT_OPTIONS = [
   { value: 'availability', label: 'Best Availability' },
@@ -49,7 +50,6 @@ function PharmacyResultCard({ pharmacy, stockItem, medicine, requiredQty, onView
             </p>
             <div className="flex items-center gap-3 mt-2 flex-wrap">
               <StarDisplay rating={pharmacy.rating} />
-              <span className="text-xs text-muted">({pharmacy.reviews} reviews)</span>
               <span className="text-xs text-muted flex items-center gap-1">
                 <Clock size={11} /> {pharmacy.isOpen24h ? 'Open 24h' : `${pharmacy.openTime}–${pharmacy.closeTime}`}
               </span>
@@ -97,6 +97,16 @@ function PharmacyResultCard({ pharmacy, stockItem, medicine, requiredQty, onView
   );
 }
 
+function searchSampleStock(text, city) {
+  return stockData.flatMap((stock) => {
+    const medicine = medicines.find((m) => m.id === stock.medicineId);
+    const pharmacy = pharmacies.find((p) => p.id === stock.pharmacyId);
+    if (!medicine || !pharmacy || !matchesMedicine(medicine, text)) return [];
+    if (city && pharmacy.city !== city) return [];
+    return [{ medicine, pharmacy, stock }];
+  });
+}
+
 export default function SearchPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
@@ -122,97 +132,38 @@ export default function SearchPage() {
   }, [searchParams]);
 
   useEffect(() => {
-    const fetchResults = async () => {
-      setLoading(true);
+    let active = true;
+    const find = async (text) => {
       try {
-        let searchQuery = query;
-        if (query.trim()) {
-          const normalized = await normalizeSearchQuery(query);
-          if (normalized.trim().toLowerCase() !== query.trim().toLowerCase()) {
-            setAiCorrected(normalized);
-            searchQuery = normalized;
-          } else {
-            setAiCorrected('');
-          }
-        } else {
-          setAiCorrected('');
-        }
-
-        const data = await searchStock(searchQuery, selectedCity, requiredQty);
-        
-        if (data && data.length > 0) {
-          const mapped = data.map(item => ({
-            medicine: {
-              id: item.medicine_id || item.medicine?.id,
-              name: item.medicine?.name || 'Unknown',
-              genericName: item.medicine?.generic_name || '',
-              category: item.medicine?.category || '',
-              form: item.medicine?.form || 'Tablet',
-              strength: item.medicine?.strength || '500mg',
-              symptoms: item.medicine?.symptoms || [],
-            },
-            pharmacy: {
-              id: item.pharmacy_id || item.pharmacy?.id,
-              name: item.pharmacy?.name || 'Unknown',
-              address: item.pharmacy?.address || '',
-              area: item.pharmacy?.address ? item.pharmacy.address.split(',').pop().trim() : '',
-              city: item.pharmacy?.city || '',
-              rating: item.pharmacy?.rating || 4.5,
-              reviews: 45 + Math.floor(Math.random() * 200),
-              isOpen24h: item.pharmacy?.is_24h || false,
-              isEmergency: item.pharmacy?.is_24h || false,
-              openTime: item.pharmacy?.hours ? item.pharmacy.hours.split('-')[0] : '8:00 AM',
-              closeTime: item.pharmacy?.hours ? item.pharmacy.hours.split('-')[1] : '10:00 PM',
-              phone: item.pharmacy?.phone || '',
-            },
-            stock: {
-              quantity: item.quantity,
-              price: Number(item.price) || 0,
-              expiryDate: item.expiry_date || '',
-              batchNo: item.batch_number || '',
-              lowStockThreshold: item.low_stock_threshold || 10,
-            },
-          }));
-          setResults(mapped);
-        } else {
-          loadLocalResults(searchQuery);
-        }
-      } catch (err) {
-        console.error("Failed fetching Supabase search results:", err);
-        loadLocalResults(query);
+        return await searchStock(text, selectedCity, requiredQty);
+      } catch (error) {
+        console.warn('Database not available, showing sample data:', error.message);
+        return searchSampleStock(text, selectedCity);
       }
+    };
+    const load = async () => {
+      setLoading(true);
+      let found = await find(query);
+      // The AI runs only when the plain search finds nothing.
+      const fixed = query.trim() && found.length === 0 ? await normalizeSearchQuery(query) : null;
+      if (fixed) found = await find(fixed.term);
+      if (!active) return;
+      setAiCorrected(fixed && found.length > 0 ? fixed.term : '');
+      setResults(found);
       setLoading(false);
     };
-
-    const loadLocalResults = (searchQuery) => {
-      const q = searchQuery.toLowerCase();
-      const matched = !searchQuery.trim() ? medicines : medicines.filter(m =>
-        m.name.toLowerCase().includes(q) ||
-        m.genericName.toLowerCase().includes(q) ||
-        m.category.toLowerCase().includes(q) ||
-        m.symptoms.some(s => s.toLowerCase().includes(q))
-      );
-      const out = [];
-      matched.forEach(med => {
-        stockData.forEach(s => {
-          if (s.medicineId !== med.id) return;
-          const ph = pharmacies.find(p => p.id === s.pharmacyId);
-          if (!ph) return;
-          if (selectedCity && ph.city.toLowerCase() !== selectedCity.toLowerCase()) return;
-          if (only24h && !ph.isOpen24h) return;
-          if (onlyEmergency && !ph.isEmergency) return;
-          out.push({ medicine: med, pharmacy: ph, stock: s });
-        });
-      });
-      setResults(out);
+    load();
+    return () => {
+      active = false;
     };
-
-    fetchResults();
-  }, [query, selectedCity, only24h, onlyEmergency, requiredQty]);
+  }, [query, selectedCity, requiredQty]);
 
   // Sort results
   const sortedResults = useMemo(() => {
-    return [...results].sort((a, b) => {
+    const wanted = results.filter(({ pharmacy }) =>
+      (!selectedArea || pharmacy.area === selectedArea) &&
+      (!only24h || pharmacy.isOpen24h) && (!onlyEmergency || pharmacy.isEmergency));
+    return wanted.sort((a, b) => {
       switch (sortBy) {
         case 'price_asc':  return a.stock.price - b.stock.price;
         case 'price_desc': return b.stock.price - a.stock.price;
@@ -225,7 +176,7 @@ export default function SearchPage() {
           return bOk - aOk || b.stock.quantity - a.stock.quantity;
       }
     });
-  }, [results, sortBy, requiredQty]);
+  }, [results, sortBy, requiredQty, selectedArea, only24h, onlyEmergency]);
 
   const sufficientCount = sortedResults.filter(r => r.stock.quantity >= requiredQty).length;
 
